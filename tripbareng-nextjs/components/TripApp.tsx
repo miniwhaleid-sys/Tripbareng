@@ -1,0 +1,1240 @@
+'use client';
+
+import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import { useSearchParams, useRouter } from 'next/navigation';
+import { supabase } from '@/lib/supabase';
+import {
+  Palmtree,
+  Share2,
+  Plus,
+  Pencil,
+  CalendarDays,
+  Wallet,
+  Receipt,
+  Images,
+  Users,
+  MapPin,
+  Trash2,
+  PiggyBank,
+  ArrowLeftRight,
+  Sparkles,
+  Camera,
+  CheckCircle2,
+  Upload,
+  X,
+  Loader2,
+} from 'lucide-react';
+
+interface Trip {
+  id: string;
+  slug: string;
+  title: string;
+  start_date: string;
+  end_date: string;
+  members: string[];
+}
+
+interface ItineraryItem {
+  id: string;
+  trip_id: string;
+  day: number;
+  time: string;
+  title: string;
+  location: string;
+  category: string;
+  est: number;
+}
+
+interface DepositItem {
+  id: string;
+  trip_id: string;
+  sender: string;
+  recipient: string;
+  amount: number;
+  note: string;
+  date_label: string;
+}
+
+interface ExpenseItem {
+  id: string;
+  trip_id: string;
+  title: string;
+  amount: number;
+  payer: string;
+  type: string;
+  participants: string[];
+  shares: Record<string, number>;
+  receipt_url: string | null;
+  date_label: string;
+}
+
+interface GalleryItem {
+  id: string;
+  trip_id: string;
+  title: string;
+  tag: string;
+  uploader: string;
+  date_label: string;
+  image_url: string;
+}
+
+interface SplitLineItem {
+  id: string;
+  name: string;
+  qty: number;
+  price: number;
+  assignees: string[];
+}
+
+const MONTHS_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+const formatRp = (num: number) => 'Rp ' + Math.round(Number(num) || 0).toLocaleString('id-ID');
+
+const parseLocalDate = (iso: string) => {
+  const parts = String(iso || '').split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return new Date(2026, 11, 24);
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+};
+
+const formatTripDateRange = (startDate: string, endDate: string) => {
+  const s = parseLocalDate(startDate);
+  const e = parseLocalDate(endDate);
+  if (s.getFullYear() === e.getFullYear() && s.getMonth() === e.getMonth()) {
+    if (s.getDate() === e.getDate()) return `${s.getDate()} ${MONTHS_ID[s.getMonth()]} ${s.getFullYear()}`;
+    return `${s.getDate()} – ${e.getDate()} ${MONTHS_ID[e.getMonth()]} ${e.getFullYear()}`;
+  }
+  if (s.getFullYear() === e.getFullYear()) {
+    return `${s.getDate()} ${MONTHS_ID[s.getMonth()]} – ${e.getDate()} ${MONTHS_ID[e.getMonth()]} ${e.getFullYear()}`;
+  }
+  return `${s.getDate()} ${MONTHS_ID[s.getMonth()]} ${s.getFullYear()} – ${e.getDate()} ${MONTHS_ID[e.getMonth()]} ${e.getFullYear()}`;
+};
+
+export default function TripApp() {
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const slugParam = searchParams.get('trip');
+
+  const [trips, setTrips] = useState<Trip[]>([]);
+  const [activeTrip, setActiveTrip] = useState<Trip | null>(null);
+  const [itinerary, setItinerary] = useState<ItineraryItem[]>([]);
+  const [deposits, setDeposits] = useState<DepositItem[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
+  const [gallery, setGallery] = useState<GalleryItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [activeTab, setActiveTab] = useState<'itinerary' | 'expenses' | 'splitter' | 'gallery'>('itinerary');
+  const [dayFilter, setDayFilter] = useState<string>('all');
+  const [galleryFilter, setGalleryFilter] = useState<string>('all');
+  const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
+  const [lightbox, setLightbox] = useState<{ title: string; url: string } | null>(null);
+
+  // Header & New Trip States
+  const [editingTrip, setEditingTrip] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editStart, setEditStart] = useState('');
+  const [editEnd, setEditEnd] = useState('');
+  const [newMember, setNewMember] = useState('');
+
+  const [showNewTripModal, setShowNewTripModal] = useState(false);
+  const [newTripName, setNewTripName] = useState('');
+  const [newTripStart, setNewTripStart] = useState('2027-01-10');
+  const [newTripEnd, setNewTripEnd] = useState('2027-01-12');
+  const [newTripMembers, setNewTripMembers] = useState('Andi, Budi, Cici');
+
+  // Forms
+  const [showItinForm, setShowItinForm] = useState(false);
+  const [itinDay, setItinDay] = useState('1');
+  const [itinTime, setItinTime] = useState('10:00');
+  const [itinTitle, setItinTitle] = useState('');
+  const [itinLocation, setItinLocation] = useState('');
+  const [itinCategory, setItinCategory] = useState('Wisata');
+  const [itinEst, setItinEst] = useState('0');
+
+  const [showDepForm, setShowDepForm] = useState(false);
+  const [depFrom, setDepFrom] = useState('');
+  const [depTo, setDepTo] = useState('');
+  const [depAmount, setDepAmount] = useState('');
+  const [depNote, setDepNote] = useState('');
+
+  const [showExpForm, setShowExpForm] = useState(false);
+  const [expTitle, setExpTitle] = useState('');
+  const [expAmount, setExpAmount] = useState('');
+  const [expPayer, setExpPayer] = useState('');
+  const [expParticipants, setExpParticipants] = useState<string[]>([]);
+  const [expReceiptFile, setExpReceiptFile] = useState<File | null>(null);
+
+  // Splitter
+  const [splitMerchant, setSplitMerchant] = useState('Makan Bersama');
+  const [splitPayer, setSplitPayer] = useState('');
+  const [splitTax, setSplitTax] = useState(10);
+  const [splitService, setSplitService] = useState(5);
+  const [splitItems, setSplitItems] = useState<SplitLineItem[]>([]);
+  const [splitReceiptFile, setSplitReceiptFile] = useState<File | null>(null);
+  const [splitReceiptPreview, setSplitReceiptPreview] = useState<string | null>(null);
+  const [scanningReceipt, setScanningReceipt] = useState(false);
+
+  // Gallery upload
+  const [galleryTag, setGalleryTag] = useState('Foto Liburan');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+
+  const notify = (msg: string, error = false) => {
+    setToast({ msg, error });
+    setTimeout(() => setToast(null), 3000);
+  };
+
+  const loadTripDetails = useCallback(async (tripId: string) => {
+    const [itRes, dpRes, exRes, glRes] = await Promise.all([
+      supabase.from('itinerary').select('*').eq('trip_id', tripId).order('day', { ascending: true }).order('time', { ascending: true }),
+      supabase.from('deposits').select('*').eq('trip_id', tripId).order('created_at', { ascending: false }),
+      supabase.from('expenses').select('*').eq('trip_id', tripId).order('created_at', { ascending: false }),
+      supabase.from('gallery').select('*').eq('trip_id', tripId).order('created_at', { ascending: false }),
+    ]);
+    if (itRes.data) setItinerary(itRes.data);
+    if (dpRes.data) setDeposits(dpRes.data);
+    if (exRes.data) setExpenses(exRes.data);
+    if (glRes.data) setGallery(glRes.data);
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    const { data: tripRows } = await supabase.from('trips').select('*').order('created_at', { ascending: true });
+    const list = (tripRows || []) as Trip[];
+    setTrips(list);
+
+    let selected: Trip | null = null;
+    if (slugParam) {
+      selected = list.find((t) => t.slug === slugParam) || null;
+    }
+    if (!selected && list.length > 0) {
+      selected = list[0];
+    }
+    setActiveTrip(selected);
+
+    if (selected) {
+      const members = selected.members || [];
+      setExpPayer(members[0] || '');
+      setExpParticipants(members);
+      setSplitPayer(members[0] || '');
+      setDepFrom(members[1] || members[0] || '');
+      setDepTo(members[0] || '');
+      await loadTripDetails(selected.id);
+    }
+    setLoading(false);
+  }, [slugParam, loadTripDetails]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  // Realtime sync
+  useEffect(() => {
+    if (!activeTrip) return;
+    const channel = supabase
+      .channel(`trip-${activeTrip.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'itinerary', filter: `trip_id=eq.${activeTrip.id}` }, () => loadTripDetails(activeTrip.id))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'deposits', filter: `trip_id=eq.${activeTrip.id}` }, () => loadTripDetails(activeTrip.id))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses', filter: `trip_id=eq.${activeTrip.id}` }, () => loadTripDetails(activeTrip.id))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'gallery', filter: `trip_id=eq.${activeTrip.id}` }, () => loadTripDetails(activeTrip.id))
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [activeTrip, loadTripDetails]);
+
+  const tripDays = useMemo(() => {
+    if (!activeTrip) return [];
+    const start = parseLocalDate(activeTrip.start_date);
+    const end = parseLocalDate(activeTrip.end_date);
+    const days: { key: string; shortDate: string; label: string }[] = [];
+    const cur = new Date(start);
+    let count = 0;
+    while (cur <= end && count < 31) {
+      count++;
+      days.push({
+        key: String(count),
+        shortDate: `${cur.getDate()} ${MONTHS_ID[cur.getMonth()]}`,
+        label: `Hari ${count} (${cur.getDate()} ${MONTHS_ID[cur.getMonth()]})`,
+      });
+      cur.setDate(cur.getDate() + 1);
+    }
+    return days;
+  }, [activeTrip]);
+
+  const balances = useMemo(() => {
+    const members = activeTrip?.members || [];
+    const paid: Record<string, number> = {};
+    const owed: Record<string, number> = {};
+    const depSent: Record<string, number> = {};
+    const depHeld: Record<string, number> = {};
+    members.forEach((m) => { paid[m] = 0; owed[m] = 0; depSent[m] = 0; depHeld[m] = 0; });
+
+    expenses.forEach((ex) => {
+      if (paid[ex.payer] !== undefined) paid[ex.payer] += Number(ex.amount) || 0;
+      if (ex.shares) {
+        Object.entries(ex.shares).forEach(([p, share]) => {
+          if (owed[p] !== undefined) owed[p] += Number(share) || 0;
+        });
+      }
+    });
+
+    deposits.forEach((dp) => {
+      const amt = Number(dp.amount) || 0;
+      if (depSent[dp.sender] !== undefined) depSent[dp.sender] += amt;
+      if (depHeld[dp.recipient] !== undefined) depHeld[dp.recipient] += amt;
+    });
+
+    const net: Record<string, number> = {};
+    members.forEach((m) => {
+      net[m] = Math.round((paid[m] || 0) + (depSent[m] || 0) - (depHeld[m] || 0) - (owed[m] || 0));
+    });
+
+    const debtors: { name: string; amount: number }[] = [];
+    const creditors: { name: string; amount: number }[] = [];
+    Object.entries(net).forEach(([name, amount]) => {
+      if (amount < -100) debtors.push({ name, amount: -amount });
+      else if (amount > 100) creditors.push({ name, amount });
+    });
+    debtors.sort((a, b) => b.amount - a.amount);
+    creditors.sort((a, b) => b.amount - a.amount);
+
+    const settlements: { from: string; to: string; amount: number }[] = [];
+    let i = 0;
+    let j = 0;
+    while (i < debtors.length && j < creditors.length) {
+      const transfer = Math.min(debtors[i].amount, creditors[j].amount);
+      if (transfer > 0) settlements.push({ from: debtors[i].name, to: creditors[j].name, amount: transfer });
+      debtors[i].amount -= transfer;
+      creditors[j].amount -= transfer;
+      if (debtors[i].amount <= 100) i++;
+      if (creditors[j].amount <= 100) j++;
+    }
+
+    return { paid, owed, depSent, depHeld, net, settlements };
+  }, [activeTrip, expenses, deposits]);
+
+  const splitTotals = useMemo(() => {
+    const members = activeTrip?.members || [];
+    let subtotal = 0;
+    let unassigned = 0;
+    const personSub: Record<string, number> = {};
+    members.forEach((m) => { personSub[m] = 0; });
+
+    splitItems.forEach((item) => {
+      const line = (Number(item.price) || 0) * (Number(item.qty) || 1);
+      subtotal += line;
+      const valid = item.assignees.filter((a) => members.includes(a));
+      if (valid.length === 0) unassigned += line;
+      else {
+        const share = line / valid.length;
+        valid.forEach((a) => { personSub[a] += share; });
+      }
+    });
+
+    const taxAmount = subtotal * ((Number(splitTax) || 0) / 100);
+    const serviceAmount = subtotal * ((Number(splitService) || 0) / 100);
+    const grandTotal = subtotal + taxAmount + serviceAmount;
+
+    const personFinal: Record<string, { sub: number; extra: number; total: number }> = {};
+    members.forEach((m) => {
+      const sub = personSub[m];
+      const extra = sub * (((Number(splitTax) || 0) + (Number(splitService) || 0)) / 100);
+      personFinal[m] = { sub, extra, total: sub + extra };
+    });
+
+    return { subtotal, taxAmount, serviceAmount, grandTotal, unassigned, personFinal };
+  }, [activeTrip, splitItems, splitTax, splitService]);
+
+  const uploadToStorage = async (file: File): Promise<string | null> => {
+    if (!activeTrip) return null;
+    const ext = file.name.split('.').pop() || 'jpg';
+    const filePath = `${activeTrip.id}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    const { error } = await supabase.storage.from('receipts').upload(filePath, file);
+    if (error) {
+      notify('Gagal mengunggah gambar: ' + error.message, true);
+      return null;
+    }
+    const { data } = supabase.storage.from('receipts').getPublicUrl(filePath);
+    return data.publicUrl;
+  };
+
+  // Actions
+  const handleCreateTrip = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const members = newTripMembers.split(',').map((s) => s.trim()).filter(Boolean);
+    if (!newTripName.trim() || members.length < 2) {
+      notify('Isi nama trip dan minimal 2 anggota', true);
+      return;
+    }
+    const slug = newTripName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 18) + '-' + Math.random().toString(36).slice(2, 6);
+    const { data, error } = await supabase
+      .from('trips')
+      .insert([{ title: newTripName.trim(), slug, start_date: newTripStart, end_date: newTripEnd, members }])
+      .select()
+      .single();
+    if (error || !data) {
+      notify('Gagal membuat trip: ' + (error?.message || ''), true);
+      return;
+    }
+    setShowNewTripModal(false);
+    setNewTripName('');
+    router.push(`/?trip=${data.slug}`);
+    notify(`Trip "${data.title}" berhasil dibuat!`);
+  };
+
+  const handleSaveTripEdit = async () => {
+    if (!activeTrip || !editTitle.trim()) return;
+    const { error } = await supabase
+      .from('trips')
+      .update({ title: editTitle.trim(), start_date: editStart, end_date: editEnd })
+      .eq('id', activeTrip.id);
+    if (error) {
+      notify('Gagal memperbarui trip', true);
+      return;
+    }
+    setEditingTrip(false);
+    await loadAll();
+    notify('Nama & tanggal trip diperbarui');
+  };
+
+  const handleAddMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTrip || !newMember.trim()) return;
+    if (activeTrip.members.includes(newMember.trim())) {
+      notify('Nama anggota sudah ada', true);
+      return;
+    }
+    const updated = [...activeTrip.members, newMember.trim()];
+    await supabase.from('trips').update({ members: updated }).eq('id', activeTrip.id);
+    setNewMember('');
+    await loadAll();
+    notify(`${newMember.trim()} ditambahkan`);
+  };
+
+  const handleRemoveMember = async (name: string) => {
+    if (!activeTrip || activeTrip.members.length <= 2) {
+      notify('Minimal harus ada 2 anggota', true);
+      return;
+    }
+    const updated = activeTrip.members.filter((m) => m !== name);
+    await supabase.from('trips').update({ members: updated }).eq('id', activeTrip.id);
+    await loadAll();
+  };
+
+  const handleAddItinerary = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTrip || !itinTitle.trim()) return;
+    await supabase.from('itinerary').insert([
+      {
+        trip_id: activeTrip.id,
+        day: Number(itinDay),
+        time: itinTime,
+        title: itinTitle.trim(),
+        location: itinLocation.trim(),
+        category: itinCategory,
+        est: Number(itinEst) || 0,
+      },
+    ]);
+    setItinTitle('');
+    setItinLocation('');
+    setItinEst('0');
+    setShowItinForm(false);
+    await loadTripDetails(activeTrip.id);
+    notify('Aktivitas ditambahkan');
+  };
+
+  const handleAddDeposit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTrip || depFrom === depTo || Number(depAmount) <= 0) {
+      notify('Periksa pengirim, penerima, dan nominal deposit', true);
+      return;
+    }
+    await supabase.from('deposits').insert([
+      {
+        trip_id: activeTrip.id,
+        sender: depFrom,
+        recipient: depTo,
+        amount: Number(depAmount),
+        note: depNote.trim() || 'Setoran Deposit',
+        date_label: new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'short' }),
+      },
+    ]);
+    setDepAmount('');
+    setDepNote('');
+    setShowDepForm(false);
+    await loadTripDetails(activeTrip.id);
+    notify('Deposit dicatat');
+  };
+
+  const handleAddExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTrip || !expTitle.trim() || Number(expAmount) <= 0 || expParticipants.length === 0) {
+      notify('Lengkapi keperluan, nominal, dan peserta', true);
+      return;
+    }
+    const amt = Number(expAmount);
+    const perHead = amt / expParticipants.length;
+    const shares: Record<string, number> = {};
+    expParticipants.forEach((p) => { shares[p] = perHead; });
+
+    let receiptUrl: string | null = null;
+    if (expReceiptFile) {
+      receiptUrl = await uploadToStorage(expReceiptFile);
+      if (receiptUrl) {
+        await supabase.from('gallery').insert([
+          {
+            trip_id: activeTrip.id,
+            title: `Struk: ${expTitle.trim()}`,
+            tag: 'Struk Belanja',
+            uploader: expPayer,
+            date_label: new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'short' }),
+            image_url: receiptUrl,
+          },
+        ]);
+      }
+    }
+
+    await supabase.from('expenses').insert([
+      {
+        trip_id: activeTrip.id,
+        title: expTitle.trim(),
+        amount: amt,
+        payer: expPayer,
+        type: 'equal',
+        participants: expParticipants,
+        shares,
+        receipt_url: receiptUrl,
+        date_label: new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'short' }),
+      },
+    ]);
+
+    setExpTitle('');
+    setExpAmount('');
+    setExpReceiptFile(null);
+    setShowExpForm(false);
+    await loadTripDetails(activeTrip.id);
+    notify('Pengeluaran disimpan');
+  };
+
+  const handleReceiptScan = async (file: File) => {
+    setSplitReceiptFile(file);
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      const dataUrl = String(ev.target?.result || '');
+      setSplitReceiptPreview(dataUrl);
+      const base64 = dataUrl.split(',')[1];
+      setScanningReceipt(true);
+      try {
+        const res = await fetch('/api/scan-receipt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageBase64: base64, mimeType: file.type }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          notify(data.error || 'Gagal membaca struk', true);
+        } else {
+          if (data.merchant) setSplitMerchant(data.merchant);
+          if (typeof data.taxPct === 'number') setSplitTax(data.taxPct);
+          if (typeof data.servicePct === 'number') setSplitService(data.servicePct);
+          if (Array.isArray(data.items)) {
+            setSplitItems(
+              data.items.map((it: { name?: string; qty?: number; price?: number }, idx: number) => ({
+                id: `scan_${Date.now()}_${idx}`,
+                name: it.name || 'Item',
+                qty: Number(it.qty) || 1,
+                price: Number(it.price) || 0,
+                assignees: [],
+              }))
+            );
+          }
+          notify('Struk berhasil dibaca AI!');
+        }
+      } catch {
+        notify('Gagal terhubung ke layanan scan struk', true);
+      } finally {
+        setScanningReceipt(false);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveSplitExpense = async () => {
+    if (!activeTrip) return;
+    if (splitTotals.grandTotal <= 0 || splitTotals.unassigned > 0) {
+      notify('Pastikan semua item sudah dipilih pemesannya', true);
+      return;
+    }
+    let receiptUrl: string | null = null;
+    if (splitReceiptFile) {
+      receiptUrl = await uploadToStorage(splitReceiptFile);
+      if (receiptUrl) {
+        await supabase.from('gallery').insert([
+          {
+            trip_id: activeTrip.id,
+            title: `Struk: ${splitMerchant}`,
+            tag: 'Struk Belanja',
+            uploader: splitPayer,
+            date_label: new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'short' }),
+            image_url: receiptUrl,
+          },
+        ]);
+      }
+    }
+    const shares: Record<string, number> = {};
+    activeTrip.members.forEach((m) => {
+      shares[m] = Math.round(splitTotals.personFinal[m]?.total || 0);
+    });
+    await supabase.from('expenses').insert([
+      {
+        trip_id: activeTrip.id,
+        title: splitMerchant.trim() || 'Struk Makan Bersama',
+        amount: Math.round(splitTotals.grandTotal),
+        payer: splitPayer,
+        type: 'itemized',
+        participants: activeTrip.members,
+        shares,
+        receipt_url: receiptUrl,
+        date_label: new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'short' }),
+      },
+    ]);
+    setSplitItems([]);
+    setSplitReceiptFile(null);
+    setSplitReceiptPreview(null);
+    setActiveTab('expenses');
+    await loadTripDetails(activeTrip.id);
+    notify('Struk masuk ke pengeluaran & saldo diperbarui!');
+  };
+
+  const handleGalleryUpload = async (files: FileList | null) => {
+    if (!activeTrip || !files || files.length === 0) return;
+    setUploadingPhoto(true);
+    for (const file of Array.from(files)) {
+      const url = await uploadToStorage(file);
+      if (url) {
+        await supabase.from('gallery').insert([
+          {
+            trip_id: activeTrip.id,
+            title: file.name.replace(/\.[^/.]+$/, ''),
+            tag: galleryTag,
+            uploader: activeTrip.members[0] || 'Anggota',
+            date_label: new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'short' }),
+            image_url: url,
+          },
+        ]);
+      }
+    }
+    setUploadingPhoto(false);
+    await loadTripDetails(activeTrip.id);
+    notify('Foto berhasil diunggah!');
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center gap-2 text-sm text-slate-500">
+        <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+        Memuat data TripBareng...
+      </div>
+    );
+  }
+
+  if (!activeTrip) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center p-6 text-center space-y-4">
+        <Palmtree className="w-12 h-12 text-emerald-600" />
+        <h1 className="text-xl font-bold text-slate-900">Belum ada trip di database</h1>
+        <p className="text-sm text-slate-500 max-w-md">Jalankan script SQL seed atau buat trip pertamamu sekarang.</p>
+        <button onClick={() => setShowNewTripModal(true)} className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-semibold">
+          + Buat Trip Pertama
+        </button>
+      </div>
+    );
+  }
+
+  const totalSpent = expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const avgPerPerson = activeTrip.members.length > 0 ? totalSpent / activeTrip.members.length : 0;
+
+  return (
+    <div className="min-h-screen">
+      {/* Toast */}
+      {toast && (
+        <div className={`fixed bottom-4 right-4 z-50 px-4 py-2.5 rounded-xl text-xs font-medium shadow-lg ${toast.error ? 'bg-rose-600 text-white' : 'bg-slate-900 text-white'}`}>
+          {toast.msg}
+        </div>
+      )}
+
+      {/* Lightbox */}
+      {lightbox && (
+        <div onClick={() => setLightbox(null)} className="fixed inset-0 z-50 bg-slate-900/80 flex items-center justify-center p-4">
+          <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100">
+              <span className="font-semibold text-sm truncate">{lightbox.title}</span>
+              <button onClick={() => setLightbox(null)} className="p-1 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="p-4 flex justify-center bg-slate-50">
+              <img src={lightbox.url} alt={lightbox.title} className="max-w-full max-h-[70vh] rounded-xl object-contain" />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* New Trip Modal */}
+      {showNewTripModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <form onSubmit={handleCreateTrip} className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold">Buat Trip Baru</h2>
+              <button type="button" onClick={() => setShowNewTripModal(false)} className="p-1 text-slate-400"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="space-y-3">
+              <input value={newTripName} onChange={(e) => setNewTripName(e.target.value)} required placeholder="Nama Trip" className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200" />
+              <div className="grid grid-cols-2 gap-3">
+                <input type="date" value={newTripStart} onChange={(e) => setNewTripStart(e.target.value)} required className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                <input type="date" value={newTripEnd} onChange={(e) => setNewTripEnd(e.target.value)} required className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200" />
+              </div>
+              <input value={newTripMembers} onChange={(e) => setNewTripMembers(e.target.value)} required placeholder="Anggota (pisah koma)" className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200" />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setShowNewTripModal(false)} className="px-3 py-2 text-xs text-slate-600">Batal</button>
+              <button type="submit" className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white">Buat Trip</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Header */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
+        <div className="bg-slate-900 text-white">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-slate-400">Pilih Trip:</span>
+              <select
+                value={activeTrip.slug}
+                onChange={(e) => router.push(`/?trip=${e.target.value}`)}
+                className="bg-slate-800 text-white text-xs px-2.5 py-1.5 rounded-lg border border-slate-700"
+              >
+                {trips.map((t) => (
+                  <option key={t.id} value={t.slug}>{t.title} ({formatTripDateRange(t.start_date, t.end_date)})</option>
+                ))}
+              </select>
+            </div>
+            <button onClick={() => setShowNewTripModal(true)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-xs font-medium">
+              <Plus className="w-3.5 h-3.5" /> Trip Baru
+            </button>
+          </div>
+        </div>
+
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <Palmtree className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h1 className="text-lg sm:text-xl font-bold text-slate-900">{activeTrip.title}</h1>
+                  <button
+                    onClick={() => {
+                      setEditTitle(activeTrip.title);
+                      setEditStart(activeTrip.start_date);
+                      setEditEnd(activeTrip.end_date);
+                      setEditingTrip(!editingTrip);
+                    }}
+                    className="p-1 text-slate-400 hover:text-emerald-600"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500">{formatTripDateRange(activeTrip.start_date, activeTrip.end_date)} • Tersinkronisasi Real-time</p>
+              </div>
+            </div>
+
+            <button
+              onClick={() => {
+                const url = `${window.location.origin}/?trip=${activeTrip.slug}`;
+                navigator.clipboard?.writeText(url);
+                notify(`Link trip disalin: ${url}`);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 self-start sm:self-auto"
+            >
+              <Share2 className="w-3.5 h-3.5" /> Bagikan Link
+            </button>
+          </div>
+
+          {editingTrip && (
+            <div className="mt-3 p-3 bg-slate-50 rounded-xl border border-slate-200 flex flex-wrap items-center gap-2">
+              <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} className="flex-1 min-w-[180px] px-3 py-1.5 text-sm rounded-lg border border-slate-300" />
+              <input type="date" value={editStart} onChange={(e) => setEditStart(e.target.value)} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300" />
+              <input type="date" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300" />
+              <button onClick={handleSaveTripEdit} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium">Simpan</button>
+            </div>
+          )}
+
+          <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-500">Anggota:</span>
+            {activeTrip.members.map((m) => (
+              <span key={m} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-medium">
+                {m}
+                {activeTrip.members.length > 2 && (
+                  <button onClick={() => handleRemoveMember(m)} className="text-emerald-600 hover:text-rose-600">&times;</button>
+                )}
+              </span>
+            ))}
+            <form onSubmit={handleAddMember} className="inline-flex items-center gap-1">
+              <input value={newMember} onChange={(e) => setNewMember(e.target.value)} placeholder="+ Nama" className="w-24 px-2.5 py-1 text-xs rounded-full border border-slate-200" />
+              <button type="submit" className="px-2.5 py-1 rounded-full bg-slate-800 text-white text-xs font-medium">Tambah</button>
+            </form>
+          </div>
+        </div>
+
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 flex gap-1 overflow-x-auto border-t border-slate-100">
+          {[
+            { id: 'itinerary', label: 'Itinerary', icon: CalendarDays },
+            { id: 'expenses', label: 'Pengeluaran & Hutang', icon: Wallet },
+            { id: 'splitter', label: 'Split Struk Per Item', icon: Receipt },
+            { id: 'gallery', label: 'Galeri & Struk', icon: Images },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id as typeof activeTab)}
+                className={`flex items-center gap-1.5 px-3.5 py-2.5 text-xs sm:text-sm font-medium border-b-2 whitespace-nowrap ${
+                  active ? 'border-emerald-600 text-emerald-700 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </header>
+
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* KPIs */}
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            { label: 'Total Pengeluaran', value: formatRp(totalSpent), sub: `${expenses.length} transaksi`, icon: Wallet, color: 'text-emerald-600 bg-emerald-50' },
+            { label: 'Rata-rata / Anggota', value: formatRp(avgPerPerson), sub: `${activeTrip.members.length} anggota`, icon: Users, color: 'text-teal-600 bg-teal-50' },
+            { label: 'Agenda Itinerary', value: `${itinerary.length} Aktivitas`, sub: `${tripDays.length} hari`, icon: MapPin, color: 'text-amber-600 bg-amber-50' },
+            { label: 'Galeri & Struk', value: `${gallery.length} File`, sub: 'Tersimpan di cloud', icon: Images, color: 'text-indigo-600 bg-indigo-50' },
+          ].map((k) => {
+            const Icon = k.icon;
+            return (
+              <div key={k.label} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-slate-500 truncate">{k.label}</p>
+                  <p className="text-base sm:text-lg font-bold text-slate-900 mt-0.5 truncate">{k.value}</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">{k.sub}</p>
+                </div>
+                <div className={`w-8 h-8 rounded-xl ${k.color} flex items-center justify-center shrink-0`}>
+                  <Icon className="w-4 h-4" />
+                </div>
+              </div>
+            );
+          })}
+        </section>
+
+        {/* TAB 1: ITINERARY */}
+        {activeTab === 'itinerary' && (
+          <section className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-1.5">
+                <button onClick={() => setDayFilter('all')} className={`px-3 py-1.5 rounded-full text-xs font-medium ${dayFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>Semua Hari</button>
+                {tripDays.map((d) => (
+                  <button key={d.key} onClick={() => setDayFilter(d.key)} className={`px-3 py-1.5 rounded-full text-xs font-medium ${dayFilter === d.key ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>{d.label}</button>
+                ))}
+              </div>
+              <button onClick={() => setShowItinForm(!showItinForm)} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-medium shrink-0">
+                <Plus className="w-4 h-4" /> Tambah Aktivitas
+              </button>
+            </div>
+
+            {showItinForm && (
+              <form onSubmit={handleAddItinerary} className="bg-white p-4 rounded-2xl border border-slate-200 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <select value={itinDay} onChange={(e) => setItinDay(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200">
+                    {tripDays.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
+                  </select>
+                  <input type="time" value={itinTime} onChange={(e) => setItinTime(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                  <input value={itinTitle} onChange={(e) => setItinTitle(e.target.value)} required placeholder="Nama Aktivitas" className="sm:col-span-2 px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input value={itinLocation} onChange={(e) => setItinLocation(e.target.value)} placeholder="Lokasi" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                  <select value={itinCategory} onChange={(e) => setItinCategory(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200">
+                    <option value="Wisata">Wisata</option>
+                    <option value="Kuliner">Kuliner</option>
+                    <option value="Transport">Transport</option>
+                    <option value="Akomodasi">Akomodasi</option>
+                  </select>
+                  <input type="number" value={itinEst} onChange={(e) => setItinEst(e.target.value)} placeholder="Estimasi (Rp)" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowItinForm(false)} className="px-3 py-2 text-xs text-slate-600">Batal</button>
+                  <button type="submit" className="px-4 py-2 rounded-lg text-xs font-medium bg-emerald-600 text-white">Simpan</button>
+                </div>
+              </form>
+            )}
+
+            <div className="space-y-3">
+              {itinerary
+                .filter((i) => dayFilter === 'all' || String(i.day) === dayFilter)
+                .map((item) => {
+                  const dayMeta = tripDays.find((d) => d.key === String(item.day));
+                  return (
+                    <div key={item.id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-3.5">
+                        <div className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-center shrink-0 min-w-[74px]">
+                          <div className="text-[10px] font-semibold text-slate-500 uppercase">Hari {item.day}{dayMeta ? ` • ${dayMeta.shortDate}` : ''}</div>
+                          <div className="text-sm font-bold text-slate-900">{item.time}</div>
+                        </div>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-semibold text-slate-900">{item.title}</h3>
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">{item.category}</span>
+                          </div>
+                          <p className="text-xs text-slate-500 mt-1 flex items-center gap-1"><MapPin className="w-3.5 h-3.5 text-slate-400" /> {item.location || '-'}</p>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between sm:justify-end gap-3">
+                        <div className="text-right">
+                          <div className="text-[10px] text-slate-400">Estimasi</div>
+                          <div className="text-xs font-semibold text-slate-700">{item.est > 0 ? formatRp(item.est) : 'Gratis / Opsional'}</div>
+                        </div>
+                        <button
+                          onClick={async () => {
+                            await supabase.from('itinerary').delete().eq('id', item.id);
+                            await loadTripDetails(activeTrip.id);
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          </section>
+        )}
+
+        {/* TAB 2: EXPENSES & DEPOSITS */}
+        {activeTab === 'expenses' && (
+          <section className="space-y-6">
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Ringkasan Saldo &amp; Pelunasan</h2>
+                <p className="text-xs text-slate-500">Menggabungkan setoran deposit, pengeluaran umum, dan struk per item.</p>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {activeTrip.members.map((m) => {
+                  const val = balances.net[m] || 0;
+                  const cls = val > 100 ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : val < -100 ? 'text-rose-700 bg-rose-50 border-rose-200' : 'text-slate-600 bg-slate-50 border-slate-200';
+                  return (
+                    <div key={m} className={`p-3 rounded-xl border ${cls}`}>
+                      <div className="text-xs font-bold">{m}</div>
+                      <div className="text-xs font-semibold mt-0.5">
+                        {val > 100 ? `Terima +${formatRp(val)}` : val < -100 ? `Bayar ${formatRp(Math.abs(val))}` : 'Lunas (Rp 0)'}
+                      </div>
+                      <div className="text-[10px] opacity-80 mt-1">Bayar: {formatRp(balances.paid[m])} • Porsi: {formatRp(balances.owed[m])}</div>
+                      {balances.depHeld[m] > 0 && <div className="text-[10px] font-medium mt-0.5">Pegang Titipan: {formatRp(balances.depHeld[m])}</div>}
+                      {balances.depSent[m] > 0 && <div className="text-[10px] font-medium mt-0.5">Deposit: {formatRp(balances.depSent[m])}</div>}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3.5 space-y-1.5">
+                <h3 className="text-xs font-semibold text-emerald-900 uppercase flex items-center gap-1.5"><ArrowLeftRight className="w-3.5 h-3.5" /> Rekomendasi Transfer Pelunasan</h3>
+                {balances.settlements.length === 0 ? (
+                  <p className="text-xs text-emerald-800">Semua sudah seimbang!</p>
+                ) : (
+                  balances.settlements.map((s, idx) => (
+                    <div key={idx} className="flex justify-between bg-white/80 px-3 py-2 rounded-lg border border-emerald-100 text-xs sm:text-sm">
+                      <span><strong>{s.from}</strong> transfer ke <strong>{s.to}</strong></span>
+                      <span className="font-bold text-emerald-700">{formatRp(s.amount)}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Deposits */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">Setoran Deposit / Titipan Uang Awal</h2>
+                  <p className="text-xs text-slate-500">Catat penyetor dan siapa yang dititipi uang kas.</p>
+                </div>
+                <button onClick={() => setShowDepForm(!showDepForm)} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 text-white text-xs font-medium">
+                  <PiggyBank className="w-4 h-4" /> Catat Deposit
+                </button>
+              </div>
+              {showDepForm && (
+                <form onSubmit={handleAddDeposit} className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <select value={depFrom} onChange={(e) => setDepFrom(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white">
+                    {activeTrip.members.map((m) => <option key={m} value={m}>Dari: {m}</option>)}
+                  </select>
+                  <select value={depTo} onChange={(e) => setDepTo(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white">
+                    {activeTrip.members.map((m) => <option key={m} value={m}>Titip ke: {m}</option>)}
+                  </select>
+                  <input type="number" value={depAmount} onChange={(e) => setDepAmount(e.target.value)} required placeholder="Nominal (Rp)" className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white" />
+                  <div className="flex gap-2">
+                    <input value={depNote} onChange={(e) => setDepNote(e.target.value)} placeholder="Catatan" className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white" />
+                    <button type="submit" className="px-3 py-2 rounded-lg bg-teal-600 text-white text-xs font-medium">Simpan</button>
+                  </div>
+                </form>
+              )}
+              <div className="space-y-2">
+                {deposits.map((dp) => (
+                  <div key={dp.id} className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-teal-50/50 border border-teal-100">
+                    <div>
+                      <div className="text-xs sm:text-sm font-medium"><strong>{dp.sender}</strong> titip ke <strong>{dp.recipient}</strong></div>
+                      <div className="text-[11px] text-slate-500">{dp.note} • {dp.date_label}</div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs sm:text-sm font-bold text-teal-700">{formatRp(dp.amount)}</span>
+                      <button onClick={async () => { await supabase.from('deposits').delete().eq('id', dp.id); await loadTripDetails(activeTrip.id); }} className="p-1 text-slate-400 hover:text-rose-600"><Trash2 className="w-3.5 h-3.5" /></button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Expenses */}
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">Daftar Pengeluaran Trip</h2>
+              <button onClick={() => setShowExpForm(!showExpForm)} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-medium">
+                <Plus className="w-4 h-4" /> Catat Pengeluaran
+              </button>
+            </div>
+            {showExpForm && (
+              <form onSubmit={handleAddExpense} className="bg-white p-4 rounded-2xl border border-slate-200 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input value={expTitle} onChange={(e) => setExpTitle(e.target.value)} required placeholder="Keperluan" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                  <input type="number" value={expAmount} onChange={(e) => setExpAmount(e.target.value)} required placeholder="Total (Rp)" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                  <select value={expPayer} onChange={(e) => setExpPayer(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white">
+                    {activeTrip.members.map((m) => <option key={m} value={m}>Dibayar: {m}</option>)}
+                  </select>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap gap-2">
+                    {activeTrip.members.map((m) => (
+                      <label key={m} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={expParticipants.includes(m)}
+                          onChange={(e) => setExpParticipants(e.target.checked ? [...expParticipants, m] : expParticipants.filter((x) => x !== m))}
+                        />
+                        {m}
+                      </label>
+                    ))}
+                  </div>
+                  <input type="file" accept="image/*" onChange={(e) => setExpReceiptFile(e.target.files?.[0] || null)} className="text-xs" />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowExpForm(false)} className="px-3 py-2 text-xs text-slate-600">Batal</button>
+                  <button type="submit" className="px-4 py-2 rounded-lg text-xs font-medium bg-emerald-600 text-white">Simpan</button>
+                </div>
+              </form>
+            )}
+            <div className="space-y-2.5">
+              {expenses.map((ex) => (
+                <div key={ex.id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-semibold text-slate-900">{ex.title}</h3>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-600">{ex.type === 'itemized' ? 'Split Per Item' : `Bagi Rata (${ex.participants.length} org)`}</span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1">Dibayar oleh <strong>{ex.payer}</strong> • {ex.date_label}</p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    {ex.receipt_url && (
+                      <button onClick={() => setLightbox({ title: ex.title, url: ex.receipt_url! })} className="px-2.5 py-1 rounded-lg bg-slate-100 text-xs font-medium">Struk</button>
+                    )}
+                    <span className="text-sm font-bold text-slate-900">{formatRp(ex.amount)}</span>
+                    <button onClick={async () => { await supabase.from('expenses').delete().eq('id', ex.id); await loadTripDetails(activeTrip.id); }} className="p-1.5 text-slate-400 hover:text-rose-600"><Trash2 className="w-4 h-4" /></button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* TAB 3: ITEMIZED SPLITTER (GEMINI AI) */}
+        {activeTab === 'splitter' && (
+          <section className="space-y-5">
+            <div className="bg-gradient-to-r from-emerald-600 to-teal-600 rounded-2xl p-5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[11px] font-medium mb-1">
+                  <Sparkles className="w-3.5 h-3.5" /> Gemini AI Scan Struk Otomatis
+                </div>
+                <h2 className="text-lg font-bold">Split Struk Makan Per Item</h2>
+                <p className="text-xs text-emerald-50">Upload foto struk, biar AI yang mengekstrak daftar menu dan harganya otomatis.</p>
+              </div>
+              <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white text-emerald-700 text-xs font-semibold shadow-sm shrink-0">
+                {scanningReceipt ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+                {scanningReceipt ? 'Membaca Struk...' : 'Upload & Scan Struk'}
+                <input type="file" accept="image/*" className="hidden" onChange={(e) => e.target.files?.[0] && handleReceiptScan(e.target.files[0])} />
+              </label>
+            </div>
+
+            {splitReceiptPreview && (
+              <div className="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <img src={splitReceiptPreview} alt="Struk" className="w-14 h-14 object-cover rounded-xl" />
+                  <span className="text-xs text-emerald-700 font-medium">Foto struk siap dilampirkan</span>
+                </div>
+                <button onClick={() => { setSplitReceiptFile(null); setSplitReceiptPreview(null); }} className="text-xs text-rose-600">Hapus</button>
+              </div>
+            )}
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <input value={splitMerchant} onChange={(e) => setSplitMerchant(e.target.value)} placeholder="Nama Restoran" className="sm:col-span-2 px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                <select value={splitPayer} onChange={(e) => setSplitPayer(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white">
+                  {activeTrip.members.map((m) => <option key={m} value={m}>Ditalangi: {m}</option>)}
+                </select>
+                <input type="number" value={splitTax} onChange={(e) => setSplitTax(Number(e.target.value))} placeholder="Pajak %" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                <input type="number" value={splitService} onChange={(e) => setSplitService(Number(e.target.value))} placeholder="Service %" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
+              </div>
+
+              <div className="flex justify-between items-center">
+                <h3 className="text-sm font-semibold">Daftar Menu</h3>
+                <button
+                  onClick={() => setSplitItems([...splitItems, { id: `m_${Date.now()}`, name: 'Menu Baru', qty: 1, price: 30000, assignees: [...activeTrip.members] }])}
+                  className="px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-medium"
+                >
+                  + Tambah Item
+                </button>
+              </div>
+
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
+                {splitItems.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-500">Upload struk di atas atau klik + Tambah Item.</div>
+                ) : (
+                  splitItems.map((item) => (
+                    <div key={item.id} className="p-3 space-y-2">
+                      <div className="grid grid-cols-12 gap-2 items-center">
+                        <input
+                          value={item.name}
+                          onChange={(e) => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, name: e.target.value } : x))}
+                          className="col-span-12 sm:col-span-5 px-2.5 py-1.5 text-sm rounded-lg border border-slate-200"
+                        />
+                        <input
+                          type="number"
+                          min="1"
+                          value={item.qty}
+                          onChange={(e) => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, qty: Number(e.target.value) || 1 } : x))}
+                          className="col-span-4 sm:col-span-2 px-2.5 py-1.5 text-sm rounded-lg border border-slate-200 text-center"
+                        />
+                        <input
+                          type="number"
+                          value={item.price}
+                          onChange={(e) => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, price: Number(e.target.value) || 0 } : x))}
+                          className="col-span-5 sm:col-span-3 px-2.5 py-1.5 text-sm rounded-lg border border-slate-200"
+                        />
+                        <div className="col-span-3 sm:col-span-2 flex justify-end items-center gap-1">
+                          <span className="text-xs font-bold">{formatRp(item.price * item.qty)}</span>
+                          <button onClick={() => setSplitItems(splitItems.filter((x) => x.id !== item.id))} className="p-1 text-slate-400 hover:text-rose-600"><X className="w-4 h-4" /></button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeTrip.members.map((m) => {
+                          const on = item.assignees.includes(m);
+                          return (
+                            <button
+                              key={m}
+                              onClick={() => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, assignees: on ? x.assignees.filter((a) => a !== m) : [...x.assignees, m] } : x))}
+                              className={`px-2.5 py-1 rounded-full text-xs font-medium border ${on ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-50 text-slate-600 border-slate-200'}`}
+                            >
+                              {on ? '✓ ' : ''}{m}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <div className="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-1.5 text-sm">
+                  <div className="flex justify-between"><span>Subtotal</span><span>{formatRp(splitTotals.subtotal)}</span></div>
+                  <div className="flex justify-between"><span>Pajak ({splitTax}%)</span><span>{formatRp(splitTotals.taxAmount)}</span></div>
+                  <div className="flex justify-between"><span>Service ({splitService}%)</span><span>{formatRp(splitTotals.serviceAmount)}</span></div>
+                  <div className="flex justify-between font-bold text-base pt-2 border-t border-slate-200">
+                    <span>Grand Total</span>
+                    <span className="text-emerald-700">{formatRp(splitTotals.grandTotal)}</span>
+                  </div>
+                </div>
+                <div className="lg:col-span-2 border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {activeTrip.members.map((m) => (
+                      <div key={m} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex justify-between items-center">
+                        <span className="text-xs font-bold">{m}</span>
+                        <span className="text-sm font-bold text-emerald-700">{formatRp(splitTotals.personFinal[m]?.total || 0)}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <button onClick={handleSaveSplitExpense} className="self-end inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold">
+                    <CheckCircle2 className="w-4 h-4" /> Simpan Struk ke Pengeluaran
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* TAB 4: GALLERY */}
+        {activeTab === 'gallery' && (
+          <section className="space-y-4">
+            <div className="bg-white p-4 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold">Galeri Foto &amp; Arsip Struk</h2>
+                <p className="text-xs text-slate-500">Semua foto tersimpan di Supabase Storage dan bisa dilihat semua anggota.</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <select value={galleryTag} onChange={(e) => setGalleryTag(e.target.value)} className="px-3 py-2 text-xs rounded-xl border border-slate-200">
+                  <option value="Foto Liburan">Foto Liburan</option>
+                  <option value="Struk Belanja">Struk Belanja</option>
+                </select>
+                <label className="cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold">
+                  {uploadingPhoto ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                  Upload Foto
+                  <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => handleGalleryUpload(e.target.files)} />
+                </label>
+              </div>
+            </div>
+
+            <div className="flex gap-1.5">
+              {['all', 'Foto Liburan', 'Struk Belanja'].map((f) => (
+                <button key={f} onClick={() => setGalleryFilter(f)} className={`px-3 py-1.5 rounded-full text-xs font-medium ${galleryFilter === f ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>
+                  {f === 'all' ? 'Semua' : f}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {gallery.filter((g) => galleryFilter === 'all' || g.tag === galleryFilter).map((g) => (
+                <div key={g.id} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
+                  <button onClick={() => setLightbox({ title: g.title, url: g.image_url })} className="block w-full h-44 bg-slate-100 overflow-hidden">
+                    <img src={g.image_url} alt={g.title} className="w-full h-full object-cover" />
+                  </button>
+                  <div className="p-3.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="inline-block px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700">{g.tag}</span>
+                      <h3 className="text-sm font-semibold truncate mt-1">{g.title}</h3>
+                      <p className="text-[11px] text-slate-400">Oleh {g.uploader} • {g.date_label}</p>
+                    </div>
+                    <button onClick={async () => { await supabase.from('gallery').delete().eq('id', g.id); await loadTripDetails(activeTrip.id); }} className="p-1.5 text-slate-400 hover:text-rose-600"><Trash2 className="w-4 h-4" /></button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}
