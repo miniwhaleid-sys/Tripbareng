@@ -91,6 +91,13 @@ interface SplitLineItem {
 
 const MONTHS_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
+const CUTE_ICONS = [
+  '🐻', '🐼', '🦊', '🦁', '🐯', '🐰',
+  '🐶', '🐱', '🐨', '🐧', '🦉', '🐬',
+  '🦄', '🐸', '🐵', '🦖', '🦋', '🐢',
+  '🌻', '⭐', '🍀', '🍓', '🍕', '🏖️',
+];
+
 const formatRp = (num: number) => 'Rp ' + Math.round(Number(num) || 0).toLocaleString('id-ID');
 
 const parseLocalDate = (iso: string) => {
@@ -179,6 +186,37 @@ export default function TripApp() {
   const [splitReceiptPreview, setSplitReceiptPreview] = useState<string | null>(null);
   const [scanningReceipt, setScanningReceipt] = useState(false);
   const [editingSplitId, setEditingSplitId] = useState<string | null>(null);
+  const [memberAvatars, setMemberAvatars] = useState<Record<string, string>>({});
+  const [avatarPickerMember, setAvatarPickerMember] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeTrip) return;
+    try {
+      const saved = localStorage.getItem(`tripbareng_avatars_${activeTrip.slug}`);
+      if (saved) setMemberAvatars(JSON.parse(saved));
+      else setMemberAvatars({});
+    } catch {
+      setMemberAvatars({});
+    }
+  }, [activeTrip]);
+
+  const setMemberAvatar = (member: string, icon: string) => {
+    if (!activeTrip) return;
+    setMemberAvatars((prev) => {
+      const next = { ...prev };
+      if (icon) next[member] = icon;
+      else delete next[member];
+      try {
+        localStorage.setItem(`tripbareng_avatars_${activeTrip.slug}`, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+    setAvatarPickerMember(null);
+  };
+
+  const renderMemberLabel = (m: string) => (memberAvatars[m] ? `${memberAvatars[m]} ${m}` : m);
 
   // Gallery upload
   const [galleryTag, setGalleryTag] = useState('Foto Liburan');
@@ -1284,9 +1322,17 @@ export default function TripApp() {
             <span className="text-sm font-medium text-slate-500">Anggota:</span>
             {activeTrip.members.map((m) => (
               <span key={m} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-sm font-medium">
-                {m}
+                <button
+                  type="button"
+                  onClick={() => setAvatarPickerMember(m)}
+                  className="inline-flex items-center gap-1 hover:opacity-80"
+                  title="Pilih ikon lucu"
+                >
+                  <span>{memberAvatars[m] || '🙂'}</span>
+                  <span>{m}</span>
+                </button>
                 {activeTrip.members.length > 2 && (
-                  <button onClick={() => handleRemoveMember(m)} className="text-emerald-600 hover:text-rose-600">&times;</button>
+                  <button type="button" onClick={() => handleRemoveMember(m)} className="ml-0.5 text-emerald-600 hover:text-rose-600">&times;</button>
                 )}
               </span>
             ))}
@@ -1632,7 +1678,7 @@ export default function TripApp() {
                                   className="flex-1 p-2.5 text-left active:bg-emerald-50 transition min-w-0"
                                   title="Ketuk untuk +1 porsi"
                                 >
-                                  <div className="text-sm font-bold text-slate-800 truncate">{m}</div>
+                                  <div className="text-sm font-bold text-slate-800 truncate">{renderMemberLabel(m)}</div>
                                   <div className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">{share > 0 ? formatRp(share) : 'Ketuk +1'}</div>
                                 </button>
                                 <div className="flex flex-col border-l border-slate-100 shrink-0">
@@ -1688,7 +1734,7 @@ export default function TripApp() {
                                 onClick={() => openKeypad(`Nominal — ${m}`, expExact[m] || '', 'currency', (v) => setExpExact((prev) => ({ ...prev, [m]: v })))}
                                 className="p-2.5 rounded-xl bg-white border border-slate-200 text-left hover:border-emerald-300 transition"
                               >
-                                <span className="block text-sm font-bold text-slate-800">{m}</span>
+                                <span className="block text-sm font-bold text-slate-800">{renderMemberLabel(m)}</span>
                                 <span className="block text-xs font-semibold text-emerald-700 mt-0.5 tabular-nums">{formatRp(val)}</span>
                               </button>
                             );
@@ -1984,7 +2030,7 @@ export default function TripApp() {
                                         className="flex-1 p-2 text-left active:bg-emerald-50 transition min-w-0"
                                         title="Ketuk untuk +1 porsi"
                                       >
-                                        <div className="text-sm font-bold text-slate-800 truncate">{m}</div>
+                                        <div className="text-sm font-bold text-slate-800 truncate">{renderMemberLabel(m)}</div>
                                         <div className="text-xs text-slate-500 tabular-nums truncate">{share > 0 ? formatRp(share) : 'Ketuk +1'}</div>
                                       </button>
                                       <div className="flex flex-col border-l border-slate-100 shrink-0">
@@ -2120,6 +2166,69 @@ export default function TripApp() {
         )}
       </main>
 
+      {/* Cute Member Icon Picker Modal */}
+      {avatarPickerMember && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+          onClick={() => setAvatarPickerMember(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-white rounded-3xl shadow-2xl border border-slate-200 p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Pilih Ikon Lucu</h3>
+                <p className="text-xs text-slate-500">Untuk anggota: <strong>{avatarPickerMember}</strong></p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAvatarPickerMember(null)}
+                className="p-2 rounded-full text-slate-400 hover:bg-slate-100"
+                aria-label="Tutup"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-6 gap-2">
+              {CUTE_ICONS.map((icon) => {
+                const selected = memberAvatars[avatarPickerMember] === icon;
+                return (
+                  <button
+                    key={icon}
+                    type="button"
+                    onClick={() => setMemberAvatar(avatarPickerMember, icon)}
+                    className={`h-12 rounded-2xl text-2xl flex items-center justify-center border transition active:scale-95 ${
+                      selected
+                        ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-200'
+                        : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {icon}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setMemberAvatar(avatarPickerMember, '')}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600"
+              >
+                Hapus Ikon
+              </button>
+              <button
+                type="button"
+                onClick={() => setAvatarPickerMember(null)}
+                className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Edit Saved Expense Modal */}
       {editingExpense && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4" onClick={() => setEditingExpense(null)}>
@@ -2252,7 +2361,7 @@ export default function TripApp() {
                               className="flex-1 p-2.5 text-left active:bg-emerald-50 transition min-w-0"
                               title="Ketuk untuk +1 porsi"
                             >
-                              <div className="text-sm font-bold text-slate-800 truncate">{m}</div>
+                              <div className="text-sm font-bold text-slate-800 truncate">{renderMemberLabel(m)}</div>
                               <div className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">{share > 0 ? formatRp(share) : 'Ketuk +1'}</div>
                             </button>
                             <div className="flex flex-col border-l border-slate-100 shrink-0">
@@ -2307,7 +2416,7 @@ export default function TripApp() {
                               onClick={() => openKeypad(`Nominal — ${m}`, editingExpense.exact[m] || '', 'currency', (v) => setEditingExpense((prev) => prev ? { ...prev, exact: { ...prev.exact, [m]: v } } : null))}
                               className="p-2.5 rounded-xl bg-white border border-slate-200 text-left"
                             >
-                              <span className="block text-sm font-bold text-slate-800">{m}</span>
+                              <span className="block text-sm font-bold text-slate-800">{renderMemberLabel(m)}</span>
                               <span className="block text-xs font-semibold text-emerald-700 mt-0.5 tabular-nums">{formatRp(val)}</span>
                             </button>
                           );
