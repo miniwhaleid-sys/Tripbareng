@@ -363,6 +363,14 @@ export default function TripApp() {
     if (slugParam) {
       selected = list.find((t) => t.slug === slugParam) || null;
     }
+    if (!selected && typeof window !== 'undefined' && list.length > 0) {
+      const host = window.location.hostname.toLowerCase();
+      if (host.includes('bandung')) {
+        selected = list.find((t) => t.slug.toLowerCase().includes('bandung') || t.title.toLowerCase().includes('bandung')) || null;
+      } else if (host.includes('java')) {
+        selected = list.find((t) => t.slug.toLowerCase().includes('java') || t.title.toLowerCase().includes('java')) || null;
+      }
+    }
     if (!selected && list.length > 0) {
       selected = list[0];
     }
