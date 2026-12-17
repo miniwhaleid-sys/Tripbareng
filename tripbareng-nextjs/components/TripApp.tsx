@@ -63,7 +63,7 @@ interface ExpenseItem {
   payer: string;
   type: string;
   participants: string[];
-  shares: Record<string, number>;
+  shares: Record<string, any>;
   receipt_url: string | null;
   date_label: string;
 }
@@ -162,6 +162,9 @@ export default function TripApp() {
   const [expPayer, setExpPayer] = useState('');
   const [expParticipants, setExpParticipants] = useState<string[]>([]);
   const [expReceiptFile, setExpReceiptFile] = useState<File | null>(null);
+  const [expSplitMode, setExpSplitMode] = useState<'equal' | 'ratio' | 'exact'>('equal');
+  const [expRatios, setExpRatios] = useState<Record<string, string>>({});
+  const [expExact, setExpExact] = useState<Record<string, string>>({});
 
   // Splitter
   const [splitMerchant, setSplitMerchant] = useState('Makan Bersama');
@@ -172,6 +175,7 @@ export default function TripApp() {
   const [splitReceiptFile, setSplitReceiptFile] = useState<File | null>(null);
   const [splitReceiptPreview, setSplitReceiptPreview] = useState<string | null>(null);
   const [scanningReceipt, setScanningReceipt] = useState(false);
+  const [editingSplitId, setEditingSplitId] = useState<string | null>(null);
 
   // Gallery upload
   const [galleryTag, setGalleryTag] = useState('Foto Liburan');
@@ -181,7 +185,7 @@ export default function TripApp() {
   const [keypad, setKeypad] = useState<{
     label: string;
     value: string;
-    mode: 'currency' | 'percent' | 'qty';
+    mode: 'currency' | 'percent' | 'qty' | 'ratio';
     onApply: (val: string) => void;
   } | null>(null);
 
@@ -193,7 +197,7 @@ export default function TripApp() {
     payer: string;
     type: string;
     participants: string[];
-    shares: Record<string, number>;
+    shares: Record<string, any>;
   } | null>(null);
 
   // Auto-focus newly added split menu item
@@ -202,7 +206,7 @@ export default function TripApp() {
   const openKeypad = (
     label: string,
     initialValue: string | number,
-    mode: 'currency' | 'percent' | 'qty',
+    mode: 'currency' | 'percent' | 'qty' | 'ratio',
     onApply: (val: string) => void
   ) => {
     const raw = String(initialValue ?? '').trim();
@@ -215,6 +219,9 @@ export default function TripApp() {
     const raw = (nextValue ?? keypad.value).trim();
     if (keypad.mode === 'qty') {
       const n = Math.max(1, parseInt(raw || '1', 10) || 1);
+      keypad.onApply(String(n));
+    } else if (keypad.mode === 'ratio') {
+      const n = Math.max(0, parseFloat(raw || '0') || 0);
       keypad.onApply(String(n));
     } else if (keypad.mode === 'percent') {
       const n = Math.max(0, Math.min(100, parseFloat(raw || '0') || 0));
@@ -257,7 +264,7 @@ export default function TripApp() {
       if (key === 'C') return { ...prev, value: '' };
       if (key === 'BS') return { ...prev, value: cur.slice(0, -1) };
       if (key === '.') {
-        if (prev.mode !== 'percent' || cur.includes('.')) return prev;
+        if ((prev.mode !== 'percent' && prev.mode !== 'ratio') || cur.includes('.')) return prev;
         return { ...prev, value: cur === '' ? '0.' : cur + '.' };
       }
       if (key === '000') {
@@ -573,14 +580,64 @@ export default function TripApp() {
 
   const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTrip || !expTitle.trim() || Number(expAmount) <= 0 || expParticipants.length === 0) {
-      notify('Lengkapi keperluan, nominal, dan peserta', true);
+    if (!activeTrip || !expTitle.trim() || Number(expAmount) <= 0) {
+      notify('Lengkapi keperluan dan nominal terlebih dahulu', true);
       return;
     }
-    const amt = Number(expAmount);
-    const perHead = amt / expParticipants.length;
-    const shares: Record<string, number> = {};
-    expParticipants.forEach((p) => { shares[p] = perHead; });
+    const amt = Math.round(Number(expAmount));
+    const shares: Record<string, any> = {};
+    let savedParticipants: string[] = [];
+
+    if (expSplitMode === 'equal') {
+      if (expParticipants.length === 0) {
+        notify('Pilih minimal 1 peserta', true);
+        return;
+      }
+      const perHead = Math.round(amt / expParticipants.length);
+      let running = 0;
+      expParticipants.forEach((p, idx) => {
+        if (idx === expParticipants.length - 1) {
+          shares[p] = Math.max(0, amt - running);
+        } else {
+          shares[p] = perHead;
+          running += perHead;
+        }
+      });
+      savedParticipants = [...expParticipants];
+    } else if (expSplitMode === 'ratio') {
+      const activeEntries = activeTrip.members
+        .map((m) => ({ m, r: Math.max(0, parseFloat(expRatios[m] || '0') || 0) }))
+        .filter((x) => x.r > 0);
+      const totalRatio = activeEntries.reduce((s, x) => s + x.r, 0);
+      if (totalRatio <= 0) {
+        notify('Isi minimal 1 porsi/tiket/kamar lebih dari 0', true);
+        return;
+      }
+      let running = 0;
+      activeEntries.forEach(({ m, r }, idx) => {
+        if (idx === activeEntries.length - 1) {
+          shares[m] = Math.max(0, amt - running);
+        } else {
+          const val = Math.round((r / totalRatio) * amt);
+          shares[m] = val;
+          running += val;
+        }
+      });
+      savedParticipants = activeEntries.map((x) => x.m);
+      shares._splitMeta = { mode: 'ratio', ratios: expRatios };
+    } else {
+      const activeEntries = activeTrip.members
+        .map((m) => ({ m, v: Math.max(0, Math.round(Number(expExact[m] || '0') || 0)) }))
+        .filter((x) => x.v > 0);
+      const sumExact = activeEntries.reduce((s, x) => s + x.v, 0);
+      if (sumExact !== amt) {
+        notify(`Total pembagian (${formatRp(sumExact)}) belum sama dengan Total (${formatRp(amt)})`, true);
+        return;
+      }
+      activeEntries.forEach(({ m, v }) => { shares[m] = v; });
+      savedParticipants = activeEntries.map((x) => x.m);
+      shares._splitMeta = { mode: 'exact', exact: expExact };
+    }
 
     let receiptUrl: string | null = null;
     if (expReceiptFile) {
@@ -605,8 +662,8 @@ export default function TripApp() {
         title: expTitle.trim(),
         amount: amt,
         payer: expPayer,
-        type: 'equal',
-        participants: expParticipants,
+        type: expSplitMode,
+        participants: savedParticipants,
         shares,
         receipt_url: receiptUrl,
         date_label: new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'short' }),
@@ -615,6 +672,9 @@ export default function TripApp() {
 
     setExpTitle('');
     setExpAmount('');
+    setExpSplitMode('equal');
+    setExpRatios({});
+    setExpExact({});
     setExpReceiptFile(null);
     setShowExpForm(false);
     await loadTripDetails(activeTrip.id);
@@ -686,10 +746,37 @@ export default function TripApp() {
         ]);
       }
     }
-    const shares: Record<string, number> = {};
+    const shares: Record<string, any> = {};
     activeTrip.members.forEach((m) => {
       shares[m] = Math.round(splitTotals.personFinal[m]?.total || 0);
     });
+    shares._splitMeta = {
+      items: splitItems,
+      taxPct: splitTax,
+      servicePct: splitService,
+    };
+
+    if (editingSplitId) {
+      const updatePayload: Record<string, any> = {
+        title: splitMerchant.trim() || 'Struk Makan Bersama',
+        amount: Math.round(splitTotals.grandTotal),
+        payer: splitPayer,
+        type: 'itemized',
+        participants: activeTrip.members,
+        shares,
+      };
+      if (receiptUrl) updatePayload.receipt_url = receiptUrl;
+      await supabase.from('expenses').update(updatePayload).eq('id', editingSplitId);
+      setEditingSplitId(null);
+      setSplitItems([]);
+      setSplitReceiptFile(null);
+      setSplitReceiptPreview(null);
+      setActiveTab('expenses');
+      await loadTripDetails(activeTrip.id);
+      notify('Rincian split bill berhasil diperbarui!');
+      return;
+    }
+
     await supabase.from('expenses').insert([
       {
         trip_id: activeTrip.id,
@@ -711,6 +798,35 @@ export default function TripApp() {
     notify('Struk masuk ke pengeluaran & saldo diperbarui!');
   };
 
+  const openSplitForReedit = (exp: {
+    id: string;
+    title: string;
+    payer: string;
+    shares: Record<string, any>;
+  }) => {
+    if (!activeTrip) return;
+    const meta = exp.shares?._splitMeta;
+    setEditingSplitId(exp.id);
+    setSplitMerchant(exp.title || 'Makan Bersama');
+    setSplitPayer(exp.payer || activeTrip.members[0] || '');
+    if (meta && Array.isArray(meta.items) && meta.items.length > 0) {
+      setSplitTax(typeof meta.taxPct === 'number' ? meta.taxPct : 0);
+      setSplitService(typeof meta.servicePct === 'number' ? meta.servicePct : 0);
+      setSplitItems(meta.items);
+      notify('Data split bill dimuat. Silakan ubah lalu simpan kembali.');
+    } else {
+      setSplitTax(10);
+      setSplitService(5);
+      setSplitItems([]);
+      notify('Pesanan lama belum menyimpan rincian menu. Silakan isi ulang lalu simpan.');
+    }
+    setSplitReceiptFile(null);
+    setSplitReceiptPreview(null);
+    setEditingExpense(null);
+    setActiveTab('splitter');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleUpdateExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeTrip || !editingExpense) return;
@@ -722,15 +838,16 @@ export default function TripApp() {
     const parts = editingExpense.participants.length > 0 ? editingExpense.participants : [...activeTrip.members];
     let nextShares: Record<string, number> = {};
     if (editingExpense.type === 'itemized') {
-      const prevSum = Object.values(editingExpense.shares || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+      const rawShares = editingExpense.shares || {};
+      const memberKeys = Object.keys(rawShares).filter((k) => k !== '_splitMeta');
+      const prevSum = memberKeys.reduce((a, k) => a + (Number(rawShares[k]) || 0), 0);
       if (prevSum > 0) {
         let running = 0;
-        const keys = Object.keys(editingExpense.shares);
-        keys.forEach((k, idx) => {
-          if (idx === keys.length - 1) {
+        memberKeys.forEach((k, idx) => {
+          if (idx === memberKeys.length - 1) {
             nextShares[k] = Math.max(0, Math.round(total - running));
           } else {
-            const val = Math.round(((Number(editingExpense.shares[k]) || 0) / prevSum) * total);
+            const val = Math.round(((Number(rawShares[k]) || 0) / prevSum) * total);
             nextShares[k] = val;
             running += val;
           }
@@ -738,6 +855,9 @@ export default function TripApp() {
       } else {
         const each = Math.round(total / parts.length);
         parts.forEach((m) => { nextShares[m] = each; });
+      }
+      if (rawShares._splitMeta) {
+        (nextShares as Record<string, any>)._splitMeta = rawShares._splitMeta;
       }
     } else {
       const each = Math.round(total / parts.length);
@@ -975,14 +1095,14 @@ export default function TripApp() {
           ].map((k) => {
             const Icon = k.icon;
             return (
-              <div key={k.label} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-slate-500 truncate">{k.label}</p>
-                  <p className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5 truncate">{k.value}</p>
+              <div key={k.label} className="bg-white rounded-2xl border border-slate-200 p-3 sm:p-4 shadow-sm flex items-start justify-between gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-medium text-slate-500">{k.label}</p>
+                  <p className="text-[13px] sm:text-xl font-bold text-slate-900 mt-0.5 leading-tight tabular-nums whitespace-nowrap">{k.value}</p>
                   <p className="text-xs text-slate-400 mt-0.5">{k.sub}</p>
                 </div>
-                <div className={`w-8 h-8 rounded-xl ${k.color} flex items-center justify-center shrink-0`}>
-                  <Icon className="w-4 h-4" />
+                <div className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl ${k.color} flex items-center justify-center shrink-0`}>
+                  <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </div>
               </div>
             );
@@ -996,7 +1116,7 @@ export default function TripApp() {
               <div className="flex flex-wrap gap-1.5">
                 <button onClick={() => setDayFilter('all')} className={`px-3 py-1.5 rounded-full text-sm font-medium ${dayFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>Semua Hari</button>
                 {tripDays.map((d) => (
-                  <button key={d.key} onClick={() => setDayFilter(d.key)} className={`px-3 py-1.5 rounded-full text-sm font-medium ${dayFilter === d.key ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>{d.label}</button>
+                  <button key={d.key} onClick={() => setDayFilter(d.key)} className={`px-3 py-1.5 rounded-full text-sm font-bold ${dayFilter === d.key ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>{d.label}</button>
                 ))}
               </div>
               <button onClick={() => setShowItinForm(!showItinForm)} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-sm sm:text-base font-medium shrink-0">
@@ -1047,7 +1167,7 @@ export default function TripApp() {
                     <div key={item.id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex items-start gap-3.5">
                         <div className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-center shrink-0 min-w-[74px]">
-                          <div className="text-xs font-semibold text-slate-500 uppercase">Hari {item.day}{dayMeta ? ` • ${dayMeta.shortDate}` : ''}</div>
+                          <div className="text-xs font-semibold text-slate-500 uppercase">Hari {item.day}{dayMeta ? <> • <span className="font-bold text-slate-900">{dayMeta.shortDate}</span></> : null}</div>
                           <div className="text-base font-bold text-slate-900">{item.time}</div>
                         </div>
                         <div>
@@ -1194,20 +1314,106 @@ export default function TripApp() {
                     {activeTrip.members.map((m) => <option key={m} value={m}>Dibayar: {m}</option>)}
                   </select>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap gap-2">
-                    {activeTrip.members.map((m) => (
-                      <label key={m} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-sm">
-                        <input
-                          type="checkbox"
-                          checked={expParticipants.includes(m)}
-                          onChange={(e) => setExpParticipants(e.target.checked ? [...expParticipants, m] : expParticipants.filter((x) => x !== m))}
-                        />
-                        {m}
-                      </label>
+                <div className="space-y-2.5 pt-1">
+                  <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wide">Cara Pembagian</label>
+                  <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl">
+                    {[
+                      { id: 'equal', label: 'Bagi Rata' },
+                      { id: 'ratio', label: 'Porsi / Tiket' },
+                      { id: 'exact', label: 'Nominal Manual' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setExpSplitMode(opt.id as 'equal' | 'ratio' | 'exact')}
+                        className={`py-2 px-1.5 rounded-lg text-xs font-bold transition ${expSplitMode === opt.id ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-600'}`}
+                      >
+                        {opt.label}
+                      </button>
                     ))}
                   </div>
-                  <input type="file" accept="image/*" onChange={(e) => setExpReceiptFile(e.target.files?.[0] || null)} className="text-sm" />
+
+                  {expSplitMode === 'equal' && (
+                    <div className="flex flex-wrap gap-2">
+                      {activeTrip.members.map((m) => (
+                        <label key={m} className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-sm font-medium cursor-pointer ${expParticipants.includes(m) ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                          <input
+                            type="checkbox"
+                            className="sr-only"
+                            checked={expParticipants.includes(m)}
+                            onChange={(e) => setExpParticipants(e.target.checked ? [...expParticipants, m] : expParticipants.filter((x) => x !== m))}
+                          />
+                          {expParticipants.includes(m) ? '✓ ' : ''}{m}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+
+                  {expSplitMode === 'ratio' && (() => {
+                    const totalRatio = activeTrip.members.reduce((s, m) => s + (Math.max(0, parseFloat(expRatios[m] || '0') || 0)), 0);
+                    const totalAmt = Number(expAmount) || 0;
+                    return (
+                      <div className="space-y-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <p className="text-xs text-slate-600">Contoh: <strong>Kenny 2 tiket, Harry 3 tiket</strong> atau hotel <strong>1, 1, 0.5, 0.5</strong> kamar. Sistem membagi otomatis sesuai porsi.</p>
+                        <div className="grid grid-cols-2 gap-2">
+                          {activeTrip.members.map((m) => {
+                            const r = Math.max(0, parseFloat(expRatios[m] || '0') || 0);
+                            const share = totalRatio > 0 && totalAmt > 0 ? Math.round((r / totalRatio) * totalAmt) : 0;
+                            return (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => openKeypad(`Porsi / Tiket / Kamar — ${m}`, expRatios[m] || '', 'ratio', (v) => setExpRatios((prev) => ({ ...prev, [m]: v })))}
+                                className="p-2.5 rounded-xl bg-white border border-slate-200 text-left hover:border-emerald-300 transition"
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span className="text-sm font-bold text-slate-800">{m}</span>
+                                  <span className="text-sm font-bold text-emerald-700">{r || 0}</span>
+                                </div>
+                                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">{share > 0 ? formatRp(share) : 'Rp 0'}</p>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {expSplitMode === 'exact' && (() => {
+                    const totalAmt = Math.round(Number(expAmount) || 0);
+                    const sumExact = activeTrip.members.reduce((s, m) => s + Math.max(0, Math.round(Number(expExact[m] || '0') || 0)), 0);
+                    const diff = totalAmt - sumExact;
+                    return (
+                      <div className="space-y-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-slate-600">Isi nominal per orang (mis. kamar):</span>
+                          <span className={`font-bold ${totalAmt > 0 && diff === 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                            {totalAmt > 0 && diff === 0 ? 'Pas!' : diff > 0 ? `Sisa ${formatRp(diff)}` : `Lebih ${formatRp(Math.abs(diff))}`}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          {activeTrip.members.map((m) => {
+                            const val = Math.max(0, Math.round(Number(expExact[m] || '0') || 0));
+                            return (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => openKeypad(`Nominal — ${m}`, expExact[m] || '', 'currency', (v) => setExpExact((prev) => ({ ...prev, [m]: v })))}
+                                className="p-2.5 rounded-xl bg-white border border-slate-200 text-left hover:border-emerald-300 transition"
+                              >
+                                <span className="block text-sm font-bold text-slate-800">{m}</span>
+                                <span className="block text-xs font-semibold text-emerald-700 mt-0.5 tabular-nums">{formatRp(val)}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="pt-1">
+                    <input type="file" accept="image/*" onChange={(e) => setExpReceiptFile(e.target.files?.[0] || null)} className="text-sm" />
+                  </div>
                 </div>
                 <div className="flex justify-end gap-2">
                   <button type="button" onClick={() => setShowExpForm(false)} className="px-3 py-2 text-sm text-slate-600">Batal</button>
@@ -1221,7 +1427,15 @@ export default function TripApp() {
                   <div>
                     <div className="flex items-center gap-2">
                       <h3 className="text-base font-semibold text-slate-900">{ex.title}</h3>
-                      <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600">{ex.type === 'itemized' ? 'Split Per Item' : `Bagi Rata (${ex.participants.length} org)`}</span>
+                      <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600">
+                        {ex.type === 'itemized'
+                          ? 'Split Per Item'
+                          : ex.type === 'ratio'
+                          ? `Porsi / Tiket (${ex.participants.length})`
+                          : ex.type === 'exact'
+                          ? `Nominal Manual (${ex.participants.length})`
+                          : `Bagi Rata (${ex.participants.length})`}
+                      </span>
                     </div>
                     <p className="text-sm text-slate-500 mt-1">Dibayar oleh <strong>{ex.payer}</strong> • {ex.date_label}</p>
                   </div>
@@ -1280,6 +1494,22 @@ export default function TripApp() {
                 <input type="file" accept="image/*" className="hidden" onChange={(e) => e.target.files?.[0] && handleReceiptScan(e.target.files[0])} />
               </label>
             </div>
+
+            {editingSplitId && (
+              <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-base font-bold text-amber-900">Sedang Mengedit Split Bill: {splitMerchant}</p>
+                  <p className="text-sm text-amber-800">Ubah menu, pajak, atau pembagian orang di bawah. Saat disimpan, pesanan lama akan diperbarui (tidak dobel).</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { setEditingSplitId(null); setSplitItems([]); }}
+                  className="px-3 py-2 rounded-xl bg-white border border-amber-300 text-sm font-semibold text-amber-900 shrink-0"
+                >
+                  Batal Edit
+                </button>
+              </div>
+            )}
 
             {splitReceiptPreview && (
               <div className="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between">
@@ -1421,7 +1651,7 @@ export default function TripApp() {
                     ))}
                   </div>
                   <button onClick={handleSaveSplitExpense} className="self-end inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold">
-                    <CheckCircle2 className="w-4 h-4" /> Simpan Struk ke Pengeluaran
+                    <CheckCircle2 className="w-4 h-4" /> {editingSplitId ? 'Simpan Perubahan Split Bill' : 'Simpan Struk ke Pengeluaran'}
                   </button>
                 </div>
               </div>
@@ -1571,9 +1801,18 @@ export default function TripApp() {
                 </div>
               </div>
             ) : (
-              <p className="text-sm text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3">
-                Pesanan ini bertipe <strong>Split Per Item</strong>. Jika nominal total diubah, porsi tiap anggota akan disesuaikan secara proporsional otomatis.
-              </p>
+              <div className="space-y-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <p className="text-sm text-slate-600">
+                  Pesanan ini bertipe <strong>Split Per Item</strong>. Jika nominal total diubah di atas, porsi tiap anggota disesuaikan proporsional otomatis.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openSplitForReedit(editingExpense)}
+                  className="w-full py-3 px-3 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-800 text-sm font-bold flex items-center justify-center gap-2 hover:bg-emerald-100 transition"
+                >
+                  <Receipt className="w-4 h-4" /> Isi Ulang / Edit Rincian Split Bill
+                </button>
+              </div>
             )}
 
             <div className="flex justify-end gap-2 pt-2">
@@ -1610,6 +1849,8 @@ export default function TripApp() {
                     ? formatRp(Number(keypad.value || 0))
                     : keypad.mode === 'percent'
                     ? `${keypad.value || '0'}%`
+                    : keypad.mode === 'ratio'
+                    ? `${keypad.value || '0'} porsi`
                     : keypad.value || '0'}
                 </p>
               </div>
@@ -1642,7 +1883,7 @@ export default function TripApp() {
                 >
                   000
                 </button>
-              ) : keypad.mode === 'percent' ? (
+              ) : keypad.mode === 'percent' || keypad.mode === 'ratio' ? (
                 <button
                   type="button"
                   onClick={() => pressKeypad('.')}
