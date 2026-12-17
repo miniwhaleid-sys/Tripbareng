@@ -23,6 +23,7 @@ import {
   Upload,
   X,
   Loader2,
+  Download,
 } from 'lucide-react';
 
 interface Trip {
@@ -84,6 +85,8 @@ interface SplitLineItem {
   qty: number;
   price: number;
   assignees: string[];
+  mode?: 'equal' | 'ratio';
+  weights?: Record<string, number>;
 }
 
 const MONTHS_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
@@ -169,8 +172,8 @@ export default function TripApp() {
   // Splitter
   const [splitMerchant, setSplitMerchant] = useState('Makan Bersama');
   const [splitPayer, setSplitPayer] = useState('');
-  const [splitTax, setSplitTax] = useState(10);
-  const [splitService, setSplitService] = useState(5);
+  const [splitTax, setSplitTax] = useState(0);
+  const [splitService, setSplitService] = useState(0);
   const [splitItems, setSplitItems] = useState<SplitLineItem[]>([]);
   const [splitReceiptFile, setSplitReceiptFile] = useState<File | null>(null);
   const [splitReceiptPreview, setSplitReceiptPreview] = useState<string | null>(null);
@@ -198,6 +201,8 @@ export default function TripApp() {
     type: string;
     participants: string[];
     shares: Record<string, any>;
+    ratios: Record<string, string>;
+    exact: Record<string, string>;
   } | null>(null);
 
   // Auto-focus newly added split menu item
@@ -358,15 +363,21 @@ export default function TripApp() {
     if (!activeTrip) return [];
     const start = parseLocalDate(activeTrip.start_date);
     const end = parseLocalDate(activeTrip.end_date);
-    const days: { key: string; shortDate: string; label: string }[] = [];
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const days: { key: string; shortDate: string; label: string; isoDate: string; isPast: boolean; isToday: boolean }[] = [];
     const cur = new Date(start);
     let count = 0;
     while (cur <= end && count < 31) {
       count++;
+      const isoDate = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
       days.push({
         key: String(count),
         shortDate: `${cur.getDate()} ${MONTHS_ID[cur.getMonth()]}`,
         label: `Hari ${count} (${cur.getDate()} ${MONTHS_ID[cur.getMonth()]})`,
+        isoDate,
+        isPast: isoDate < todayIso,
+        isToday: isoDate === todayIso,
       });
       cur.setDate(cur.getDate() + 1);
     }
@@ -435,11 +446,24 @@ export default function TripApp() {
     splitItems.forEach((item) => {
       const line = (Number(item.price) || 0) * (Number(item.qty) || 1);
       subtotal += line;
-      const valid = item.assignees.filter((a) => members.includes(a));
-      if (valid.length === 0) unassigned += line;
-      else {
-        const share = line / valid.length;
-        valid.forEach((a) => { personSub[a] += share; });
+      if (item.mode === 'ratio' && item.weights) {
+        const entries = members
+          .map((m) => ({ m, w: Math.max(0, Number(item.weights?.[m]) || 0) }))
+          .filter((x) => x.w > 0);
+        const totalW = entries.reduce((s, x) => s + x.w, 0);
+        if (totalW <= 0) unassigned += line;
+        else {
+          entries.forEach(({ m, w }) => {
+            personSub[m] += (w / totalW) * line;
+          });
+        }
+      } else {
+        const valid = item.assignees.filter((a) => members.includes(a));
+        if (valid.length === 0) unassigned += line;
+        else {
+          const share = line / valid.length;
+          valid.forEach((a) => { personSub[a] += share; });
+        }
       }
     });
 
@@ -798,6 +822,162 @@ export default function TripApp() {
     notify('Struk masuk ke pengeluaran & saldo diperbarui!');
   };
 
+  const handleExportExcel = () => {
+    if (!activeTrip) return;
+    const esc = (v: unknown) =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const cellStr = (v: unknown, style = '') =>
+      `<Cell${style ? ` ss:StyleID="${style}"` : ''}><Data ss:Type="String">${esc(v)}</Data></Cell>`;
+    const cellNum = (v: unknown, style = 'num') =>
+      `<Cell ss:StyleID="${style}"><Data ss:Type="Number">${Math.round(Number(v) || 0)}</Data></Cell>`;
+    const row = (cells: string[]) => `<Row>${cells.join('')}</Row>`;
+
+    const members = activeTrip.members;
+
+    // Sheet 1: Ringkasan & Pelunasan
+    const s1Rows: string[] = [
+      row([cellStr(activeTrip.title, 'title')]),
+      row([cellStr(`Periode: ${formatTripDateRange(activeTrip.start_date, activeTrip.end_date)}`)]),
+      row([cellStr(`Total Pengeluaran`), cellNum(expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0), 'numBold')]),
+      row([]),
+      row([
+        cellStr('Nama', 'hdr'),
+        cellStr('Total Bayar (Rp)', 'hdr'),
+        cellStr('Deposit Disetor (Rp)', 'hdr'),
+        cellStr('Deposit Dititip (Rp)', 'hdr'),
+        cellStr('Total Beban (Rp)', 'hdr'),
+        cellStr('Saldo Bersih (Rp)', 'hdr'),
+      ]),
+      ...members.map((m) =>
+        row([
+          cellStr(m),
+          cellNum(balances.paid[m] || 0),
+          cellNum(balances.depSent[m] || 0),
+          cellNum(balances.depHeld[m] || 0),
+          cellNum(balances.owed[m] || 0),
+          cellNum(balances.net[m] || 0, 'numBold'),
+        ])
+      ),
+      row([]),
+      row([cellStr('Rekomendasi Transfer Pelunasan', 'title')]),
+      row([cellStr('Dari', 'hdr'), cellStr('Ke', 'hdr'), cellStr('Nominal (Rp)', 'hdr')]),
+      ...(balances.settlements.length > 0
+        ? balances.settlements.map((st) => row([cellStr(st.from), cellStr(st.to), cellNum(st.amount, 'numBold')]))
+        : [row([cellStr('Semua sudah lunas')])]),
+    ];
+
+    // Sheet 2: Itinerary
+    const s2Rows: string[] = [
+      row([
+        cellStr('Hari', 'hdr'),
+        cellStr('Tanggal', 'hdr'),
+        cellStr('Jam', 'hdr'),
+        cellStr('Aktivitas', 'hdr'),
+        cellStr('Lokasi', 'hdr'),
+        cellStr('Kategori', 'hdr'),
+        cellStr('Estimasi (Rp)', 'hdr'),
+      ]),
+      ...itinerary.map((item) => {
+        const dMeta = tripDays.find((d) => d.key === String(item.day));
+        return row([
+          cellStr(`Hari ${item.day}`),
+          cellStr(dMeta ? dMeta.shortDate : '-'),
+          cellStr(item.time),
+          cellStr(item.title),
+          cellStr(item.location || '-'),
+          cellStr(item.category),
+          cellNum(item.est || 0),
+        ]);
+      }),
+    ];
+
+    // Sheet 3: Pengeluaran
+    const s3Rows: string[] = [
+      row([
+        cellStr('Tanggal', 'hdr'),
+        cellStr('Keperluan', 'hdr'),
+        cellStr('Dibayar Oleh', 'hdr'),
+        cellStr('Tipe Pembagian', 'hdr'),
+        cellStr('Total (Rp)', 'hdr'),
+        ...members.map((m) => cellStr(`Porsi ${m} (Rp)`, 'hdr')),
+      ]),
+      ...expenses.map((ex) => {
+        const typeLabel =
+          ex.type === 'itemized'
+            ? 'Split Per Item'
+            : ex.type === 'ratio'
+            ? 'Porsi / Tiket'
+            : ex.type === 'exact'
+            ? 'Nominal Manual'
+            : 'Bagi Rata';
+        return row([
+          cellStr(ex.date_label),
+          cellStr(ex.title),
+          cellStr(ex.payer),
+          cellStr(typeLabel),
+          cellNum(ex.amount || 0, 'numBold'),
+          ...members.map((m) => cellNum(ex.shares?.[m] || 0)),
+        ]);
+      }),
+    ];
+
+    // Sheet 4: Deposit Kas
+    const s4Rows: string[] = [
+      row([
+        cellStr('Tanggal', 'hdr'),
+        cellStr('Pengirim', 'hdr'),
+        cellStr('Dititip Ke', 'hdr'),
+        cellStr('Nominal (Rp)', 'hdr'),
+        cellStr('Catatan', 'hdr'),
+      ]),
+      ...deposits.map((dp) =>
+        row([
+          cellStr(dp.date_label),
+          cellStr(dp.sender),
+          cellStr(dp.recipient),
+          cellNum(dp.amount || 0),
+          cellStr(dp.note || '-'),
+        ])
+      ),
+    ];
+
+    const xml = `<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+  xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+  <Styles>
+    <Style ss:ID="title"><Font ss:Bold="1" ss:Size="13" ss:Color="#065F46"/></Style>
+    <Style ss:ID="hdr">
+      <Font ss:Bold="1" ss:Color="#FFFFFF"/>
+      <Interior ss:Color="#059669" ss:Pattern="Solid"/>
+    </Style>
+    <Style ss:ID="num"><NumberFormat ss:Format="#,##0"/></Style>
+    <Style ss:ID="numBold"><Font ss:Bold="1"/><NumberFormat ss:Format="#,##0"/></Style>
+  </Styles>
+  <Worksheet ss:Name="Ringkasan &amp; Pelunasan"><Table>${s1Rows.join('')}</Table></Worksheet>
+  <Worksheet ss:Name="Itinerary"><Table>${s2Rows.join('')}</Table></Worksheet>
+  <Worksheet ss:Name="Pengeluaran"><Table>${s3Rows.join('')}</Table></Worksheet>
+  <Worksheet ss:Name="Deposit Kas"><Table>${s4Rows.join('')}</Table></Worksheet>
+</Workbook>`;
+
+    const blob = new Blob([xml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeName = activeTrip.title.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    a.href = url;
+    a.download = `${safeName}.xls`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    notify('File Excel berhasil diunduh!');
+  };
+
   const openSplitForReedit = (exp: {
     id: string;
     title: string;
@@ -815,8 +995,8 @@ export default function TripApp() {
       setSplitItems(meta.items);
       notify('Data split bill dimuat. Silakan ubah lalu simpan kembali.');
     } else {
-      setSplitTax(10);
-      setSplitService(5);
+      setSplitTax(0);
+      setSplitService(0);
       setSplitItems([]);
       notify('Pesanan lama belum menyimpan rincian menu. Silakan isi ulang lalu simpan.');
     }
@@ -859,17 +1039,63 @@ export default function TripApp() {
       if (rawShares._splitMeta) {
         (nextShares as Record<string, any>)._splitMeta = rawShares._splitMeta;
       }
+    } else if (editingExpense.type === 'ratio') {
+      const activeEntries = activeTrip.members
+        .map((m) => ({ m, r: Math.max(0, parseFloat(editingExpense.ratios[m] || '0') || 0) }))
+        .filter((x) => x.r > 0);
+      const totalRatio = activeEntries.reduce((s, x) => s + x.r, 0);
+      if (totalRatio <= 0) {
+        notify('Isi minimal 1 porsi/tiket/kamar lebih dari 0', true);
+        return;
+      }
+      let running = 0;
+      activeEntries.forEach(({ m, r }, idx) => {
+        if (idx === activeEntries.length - 1) {
+          nextShares[m] = Math.max(0, Math.round(total - running));
+        } else {
+          const val = Math.round((r / totalRatio) * total);
+          nextShares[m] = val;
+          running += val;
+        }
+      });
+      (nextShares as Record<string, any>)._splitMeta = { mode: 'ratio', ratios: editingExpense.ratios };
+    } else if (editingExpense.type === 'exact') {
+      const activeEntries = activeTrip.members
+        .map((m) => ({ m, v: Math.max(0, Math.round(Number(editingExpense.exact[m] || '0') || 0)) }))
+        .filter((x) => x.v > 0);
+      const sumExact = activeEntries.reduce((s, x) => s + x.v, 0);
+      if (sumExact !== Math.round(total)) {
+        notify(`Total pembagian (${formatRp(sumExact)}) belum sama dengan Total (${formatRp(total)})`, true);
+        return;
+      }
+      activeEntries.forEach(({ m, v }) => { nextShares[m] = v; });
+      (nextShares as Record<string, any>)._splitMeta = { mode: 'exact', exact: editingExpense.exact };
     } else {
+      let running = 0;
       const each = Math.round(total / parts.length);
-      parts.forEach((m) => { nextShares[m] = each; });
+      parts.forEach((m, idx) => {
+        if (idx === parts.length - 1) {
+          nextShares[m] = Math.max(0, Math.round(total - running));
+        } else {
+          nextShares[m] = each;
+          running += each;
+        }
+      });
     }
+    const nextParticipants =
+      editingExpense.type === 'itemized'
+        ? activeTrip.members
+        : editingExpense.type === 'ratio' || editingExpense.type === 'exact'
+        ? Object.keys(nextShares).filter((k) => k !== '_splitMeta')
+        : parts;
     await supabase
       .from('expenses')
       .update({
         title: editingExpense.title.trim(),
         amount: Math.round(total),
         payer: editingExpense.payer,
-        participants: editingExpense.type === 'itemized' ? activeTrip.members : parts,
+        type: editingExpense.type,
+        participants: nextParticipants,
         shares: nextShares,
       })
       .eq('id', editingExpense.id);
@@ -1021,16 +1247,26 @@ export default function TripApp() {
               </div>
             </div>
 
-            <button
-              onClick={() => {
-                const url = `${window.location.origin}/?trip=${activeTrip.slug}`;
-                navigator.clipboard?.writeText(url);
-                notify(`Link trip disalin: ${url}`);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 self-start sm:self-auto"
-            >
-              <Share2 className="w-3.5 h-3.5" /> Bagikan Link
-            </button>
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium bg-slate-100 text-slate-800 hover:bg-slate-200 transition"
+              >
+                <Download className="w-3.5 h-3.5" /> Export Excel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const url = `${window.location.origin}/?trip=${activeTrip.slug}`;
+                  navigator.clipboard?.writeText(url);
+                  notify(`Link trip disalin: ${url}`);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition"
+              >
+                <Share2 className="w-3.5 h-3.5" /> Bagikan Link
+              </button>
+            </div>
           </div>
 
           {editingTrip && (
@@ -1116,7 +1352,7 @@ export default function TripApp() {
               <div className="flex flex-wrap gap-1.5">
                 <button onClick={() => setDayFilter('all')} className={`px-3 py-1.5 rounded-full text-sm font-medium ${dayFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>Semua Hari</button>
                 {tripDays.map((d) => (
-                  <button key={d.key} onClick={() => setDayFilter(d.key)} className={`px-3 py-1.5 rounded-full text-sm font-bold ${dayFilter === d.key ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>{d.label}</button>
+                  <button key={d.key} onClick={() => setDayFilter(d.key)} className={`px-3 py-1.5 rounded-full text-sm font-bold ${dayFilter === d.key ? 'bg-slate-900 text-white' : d.isToday ? 'bg-emerald-50 border border-emerald-400 text-emerald-800' : d.isPast ? 'bg-slate-100 border border-slate-200 text-slate-400' : 'bg-white border border-slate-200 text-slate-700'}`}>{d.label}{d.isToday ? ' • Hari Ini' : ''}</button>
                 ))}
               </div>
               <button onClick={() => setShowItinForm(!showItinForm)} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-sm sm:text-base font-medium shrink-0">
@@ -1158,45 +1394,66 @@ export default function TripApp() {
               </form>
             )}
 
-            <div className="space-y-3">
-              {itinerary
-                .filter((i) => dayFilter === 'all' || String(i.day) === dayFilter)
-                .map((item) => {
-                  const dayMeta = tripDays.find((d) => d.key === String(item.day));
-                  return (
-                    <div key={item.id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="flex items-start gap-3.5">
-                        <div className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-center shrink-0 min-w-[74px]">
-                          <div className="text-xs font-semibold text-slate-500 uppercase">Hari {item.day}{dayMeta ? <> • <span className="font-bold text-slate-900">{dayMeta.shortDate}</span></> : null}</div>
-                          <div className="text-base font-bold text-slate-900">{item.time}</div>
-                        </div>
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-base font-semibold text-slate-900">{item.title}</h3>
-                            <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">{item.category}</span>
-                          </div>
-                          <p className="text-sm text-slate-500 mt-1 flex items-center gap-1"><MapPin className="w-3.5 h-3.5 text-slate-400" /> {item.location || '-'}</p>
-                        </div>
+            {(() => {
+              const filtered = itinerary.filter((i) => dayFilter === 'all' || String(i.day) === dayFilter);
+              const renderCard = (item: ItineraryItem, muted = false) => {
+                const dayMeta = tripDays.find((d) => d.key === String(item.day));
+                return (
+                  <div key={item.id} className={`bg-white rounded-2xl border p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${muted ? 'border-slate-200 opacity-70' : dayMeta?.isToday ? 'border-emerald-400 ring-1 ring-emerald-200' : 'border-slate-200'}`}>
+                    <div className="flex items-start gap-3.5">
+                      <div className={`px-2.5 py-1.5 rounded-xl text-center shrink-0 min-w-[74px] ${dayMeta?.isToday ? 'bg-emerald-50' : 'bg-slate-100'}`}>
+                        <div className="text-xs font-semibold text-slate-500 uppercase">Hari {item.day}{dayMeta ? <> • <span className="font-bold text-slate-900">{dayMeta.shortDate}</span></> : null}</div>
+                        <div className="text-base font-bold text-slate-900">{item.time}</div>
                       </div>
-                      <div className="flex items-center justify-between sm:justify-end gap-3">
-                        <div className="text-right">
-                          <div className="text-xs text-slate-400">Estimasi</div>
-                          <div className="text-sm font-semibold text-slate-700">{item.est > 0 ? formatRp(item.est) : 'Gratis / Opsional'}</div>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-base font-semibold text-slate-900">{item.title}</h3>
+                          <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">{item.category}</span>
+                          {dayMeta?.isToday && <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-600 text-white">Hari Ini</span>}
+                          {muted && <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-200 text-slate-600">Selesai</span>}
                         </div>
-                        <button
-                          onClick={async () => {
-                            await supabase.from('itinerary').delete().eq('id', item.id);
-                            await loadTripDetails(activeTrip.id);
-                          }}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <p className="text-sm text-slate-500 mt-1 flex items-center gap-1"><MapPin className="w-3.5 h-3.5 text-slate-400" /> {item.location || '-'}</p>
                       </div>
                     </div>
-                  );
-                })}
-            </div>
+                    <div className="flex items-center justify-between sm:justify-end gap-3">
+                      <div className="text-right">
+                        <div className="text-xs text-slate-400">Estimasi</div>
+                        <div className="text-sm font-semibold text-slate-700">{item.est > 0 ? formatRp(item.est) : 'Gratis / Opsional'}</div>
+                      </div>
+                      <button
+                        onClick={async () => {
+                          await supabase.from('itinerary').delete().eq('id', item.id);
+                          await loadTripDetails(activeTrip.id);
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              };
+
+              if (dayFilter !== 'all') {
+                return <div className="space-y-3">{filtered.map((item) => renderCard(item, !!tripDays.find((d) => d.key === String(item.day))?.isPast))}</div>;
+              }
+
+              const upcoming = filtered.filter((item) => !tripDays.find((d) => d.key === String(item.day))?.isPast);
+              const past = filtered.filter((item) => !!tripDays.find((d) => d.key === String(item.day))?.isPast);
+              return (
+                <div className="space-y-3">
+                  {upcoming.map((item) => renderCard(item, false))}
+                  {past.length > 0 && (
+                    <div className="pt-4 space-y-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-500 bg-slate-200 px-3 py-1 rounded-full">Sudah Lewat ({past.length})</span>
+                      </div>
+                      {past.map((item) => renderCard(item, true))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </section>
         )}
 
@@ -1446,15 +1703,30 @@ export default function TripApp() {
                     <span className="text-base font-bold text-slate-900">{formatRp(ex.amount)}</span>
                     <button
                       type="button"
-                      onClick={() => setEditingExpense({
-                        id: ex.id,
-                        title: ex.title,
-                        amount: String(ex.amount || 0),
-                        payer: ex.payer,
-                        type: ex.type,
-                        participants: Array.isArray(ex.participants) && ex.participants.length ? [...ex.participants] : [...activeTrip.members],
-                        shares: ex.shares || {},
-                      })}
+                      onClick={() => {
+                        const rawShares = ex.shares || {};
+                        const meta = rawShares._splitMeta || {};
+                        const restoredRatios: Record<string, string> = meta.ratios ? { ...meta.ratios } : {};
+                        const restoredExact: Record<string, string> = meta.exact ? { ...meta.exact } : {};
+                        if (Object.keys(restoredExact).length === 0) {
+                          activeTrip.members.forEach((m) => {
+                            if (rawShares[m] && Number(rawShares[m]) > 0) {
+                              restoredExact[m] = String(Math.round(Number(rawShares[m])));
+                            }
+                          });
+                        }
+                        setEditingExpense({
+                          id: ex.id,
+                          title: ex.title,
+                          amount: String(ex.amount || 0),
+                          payer: ex.payer,
+                          type: ex.type || 'equal',
+                          participants: Array.isArray(ex.participants) && ex.participants.length ? [...ex.participants] : [...activeTrip.members],
+                          shares: rawShares,
+                          ratios: restoredRatios,
+                          exact: restoredExact,
+                        });
+                      }}
                       className="p-2 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition"
                       aria-label="Edit pesanan"
                       title="Edit pesanan"
@@ -1604,19 +1876,96 @@ export default function TripApp() {
                           <button onClick={() => setSplitItems(splitItems.filter((x) => x.id !== item.id))} className="p-1 text-slate-400 hover:text-rose-600"><X className="w-4 h-4" /></button>
                         </div>
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {activeTrip.members.map((m) => {
-                          const on = item.assignees.includes(m);
-                          return (
+                      <div className="space-y-2 pt-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-500">Pembagian item ini:</span>
+                          <div className="inline-flex bg-slate-100 p-0.5 rounded-lg">
                             <button
-                              key={m}
-                              onClick={() => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, assignees: on ? x.assignees.filter((a) => a !== m) : [...x.assignees, m] } : x))}
-                              className={`px-2.5 py-1 rounded-full text-sm font-medium border ${on ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-50 text-slate-600 border-slate-200'}`}
+                              type="button"
+                              onClick={() => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, mode: 'equal' } : x))}
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition ${(item.mode || 'equal') === 'equal' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'}`}
                             >
-                              {on ? '✓ ' : ''}{m}
+                              Bagi Rata
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => setSplitItems(splitItems.map((x) => {
+                                if (x.id !== item.id) return x;
+                                const initW: Record<string, number> = { ...(x.weights || {}) };
+                                if (Object.keys(initW).length === 0) {
+                                  activeTrip.members.forEach((m) => {
+                                    initW[m] = x.assignees.includes(m) ? 1 : 0;
+                                  });
+                                }
+                                return { ...x, mode: 'ratio', weights: initW };
+                              }))}
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition ${item.mode === 'ratio' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'}`}
+                            >
+                              Atur Porsi
+                            </button>
+                          </div>
+                        </div>
+
+                        {(item.mode || 'equal') === 'equal' ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {activeTrip.members.map((m) => {
+                              const on = item.assignees.includes(m);
+                              return (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, assignees: on ? x.assignees.filter((a) => a !== m) : [...x.assignees, m] } : x))}
+                                  className={`px-2.5 py-1 rounded-full text-sm font-medium border ${on ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-50 text-slate-600 border-slate-200'}`}
+                                >
+                                  {on ? '✓ ' : ''}{m}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (() => {
+                          const wMap = item.weights || {};
+                          const totalW = activeTrip.members.reduce((s, m) => s + (Math.max(0, Number(wMap[m]) || 0)), 0);
+                          const lineTotal = (Number(item.price) || 0) * (Number(item.qty) || 1);
+                          return (
+                            <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="text-slate-500">Contoh: <strong>5</strong> & <strong>1</strong>, atau <strong>1.25</strong> & <strong>0.25</strong></span>
+                                <span className={`font-bold ${Math.abs(totalW - item.qty) < 0.001 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                                  {Number(totalW.toFixed(2))} / {item.qty}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                {activeTrip.members.map((m) => {
+                                  const w = Math.max(0, Number(wMap[m]) || 0);
+                                  const share = totalW > 0 ? Math.round((w / totalW) * lineTotal) : 0;
+                                  return (
+                                    <button
+                                      key={m}
+                                      type="button"
+                                      onClick={() => openKeypad(
+                                        `Porsi ${item.name || 'Menu'} — ${m}`,
+                                        w === 0 ? '' : String(w),
+                                        'ratio',
+                                        (v) => setSplitItems((prev) => prev.map((x) => {
+                                          if (x.id !== item.id) return x;
+                                          const nextW = { ...(x.weights || {}), [m]: parseFloat(v) || 0 };
+                                          return { ...x, mode: 'ratio', weights: nextW };
+                                        }))
+                                      )}
+                                      className={`p-2 rounded-lg border text-left transition ${w > 0 ? 'bg-white border-emerald-300' : 'bg-white/70 border-slate-200 opacity-75'}`}
+                                    >
+                                      <div className="flex items-center justify-between">
+                                        <span className="text-sm font-bold text-slate-800">{m}</span>
+                                        <span className="text-sm font-bold text-emerald-700">{w}</span>
+                                      </div>
+                                      <p className="text-xs text-slate-500 tabular-nums">{share > 0 ? formatRp(share) : 'Rp 0'}</p>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
                           );
-                        })}
+                        })()}
                       </div>
                     </div>
                   ))
@@ -1771,34 +2120,112 @@ export default function TripApp() {
             </div>
 
             {editingExpense.type !== 'itemized' ? (
-              <div className="space-y-2">
-                <label className="block text-sm font-semibold text-slate-600">Dibagi Rata Ke</label>
-                <div className="flex flex-wrap gap-2">
-                  {activeTrip.members.map((m) => {
-                    const checked = editingExpense.participants.includes(m);
-                    return (
-                      <label
-                        key={m}
-                        className={`inline-flex items-center gap-2 px-3 py-2 rounded-full text-sm font-medium border cursor-pointer ${checked ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-50 text-slate-700 border-slate-200'}`}
-                      >
-                        <input
-                          type="checkbox"
-                          className="sr-only"
-                          checked={checked}
-                          onChange={(e) =>
-                            setEditingExpense({
-                              ...editingExpense,
-                              participants: e.target.checked
-                                ? [...editingExpense.participants, m]
-                                : editingExpense.participants.filter((x) => x !== m),
-                            })
-                          }
-                        />
-                        {checked ? '✓ ' : ''}{m}
-                      </label>
-                    );
-                  })}
+              <div className="space-y-2.5">
+                <label className="block text-sm font-semibold text-slate-600">Cara Pembagian</label>
+                <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl">
+                  {[
+                    { id: 'equal', label: 'Bagi Rata' },
+                    { id: 'ratio', label: 'Porsi / Tiket' },
+                    { id: 'exact', label: 'Nominal Manual' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setEditingExpense({ ...editingExpense, type: opt.id })}
+                      className={`py-2 px-1 rounded-lg text-xs font-bold transition ${editingExpense.type === opt.id ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-600'}`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
+
+                {editingExpense.type === 'equal' && (
+                  <div className="flex flex-wrap gap-2">
+                    {activeTrip.members.map((m) => {
+                      const checked = editingExpense.participants.includes(m);
+                      return (
+                        <label
+                          key={m}
+                          className={`inline-flex items-center gap-2 px-3 py-2 rounded-full text-sm font-medium border cursor-pointer ${checked ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-50 text-slate-700 border-slate-200'}`}
+                        >
+                          <input
+                            type="checkbox"
+                            className="sr-only"
+                            checked={checked}
+                            onChange={(e) =>
+                              setEditingExpense({
+                                ...editingExpense,
+                                participants: e.target.checked
+                                  ? [...editingExpense.participants, m]
+                                  : editingExpense.participants.filter((x) => x !== m),
+                              })
+                            }
+                          />
+                          {checked ? '✓ ' : ''}{m}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {editingExpense.type === 'ratio' && (() => {
+                  const totalRatio = activeTrip.members.reduce((s, m) => s + (Math.max(0, parseFloat(editingExpense.ratios[m] || '0') || 0)), 0);
+                  const totalAmt = Number(editingExpense.amount) || 0;
+                  return (
+                    <div className="grid grid-cols-2 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                      {activeTrip.members.map((m) => {
+                        const r = Math.max(0, parseFloat(editingExpense.ratios[m] || '0') || 0);
+                        const share = totalRatio > 0 && totalAmt > 0 ? Math.round((r / totalRatio) * totalAmt) : 0;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => openKeypad(`Porsi — ${m}`, editingExpense.ratios[m] || '', 'ratio', (v) => setEditingExpense((prev) => prev ? { ...prev, ratios: { ...prev.ratios, [m]: v } } : null))}
+                            className="p-2.5 rounded-xl bg-white border border-slate-200 text-left"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="text-sm font-bold text-slate-800">{m}</span>
+                              <span className="text-sm font-bold text-emerald-700">{r || 0}</span>
+                            </div>
+                            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">{share > 0 ? formatRp(share) : 'Rp 0'}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+
+                {editingExpense.type === 'exact' && (() => {
+                  const totalAmt = Math.round(Number(editingExpense.amount) || 0);
+                  const sumExact = activeTrip.members.reduce((s, m) => s + Math.max(0, Math.round(Number(editingExpense.exact[m] || '0') || 0)), 0);
+                  const diff = totalAmt - sumExact;
+                  return (
+                    <div className="space-y-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-600">Selisih:</span>
+                        <span className={`font-bold ${totalAmt > 0 && diff === 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                          {totalAmt > 0 && diff === 0 ? 'Pas!' : diff > 0 ? `Sisa ${formatRp(diff)}` : `Lebih ${formatRp(Math.abs(diff))}`}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {activeTrip.members.map((m) => {
+                          const val = Math.max(0, Math.round(Number(editingExpense.exact[m] || '0') || 0));
+                          return (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => openKeypad(`Nominal — ${m}`, editingExpense.exact[m] || '', 'currency', (v) => setEditingExpense((prev) => prev ? { ...prev, exact: { ...prev.exact, [m]: v } } : null))}
+                              className="p-2.5 rounded-xl bg-white border border-slate-200 text-left"
+                            >
+                              <span className="block text-sm font-bold text-slate-800">{m}</span>
+                              <span className="block text-xs font-semibold text-emerald-700 mt-0.5 tabular-nums">{formatRp(val)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             ) : (
               <div className="space-y-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3">
