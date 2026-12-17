@@ -1617,18 +1617,46 @@ export default function TripApp() {
                             const r = Math.max(0, parseFloat(expRatios[m] || '0') || 0);
                             const share = totalRatio > 0 && totalAmt > 0 ? Math.round((r / totalRatio) * totalAmt) : 0;
                             return (
-                              <button
+                              <div
                                 key={m}
-                                type="button"
-                                onClick={() => openKeypad(`Porsi / Tiket / Kamar — ${m}`, expRatios[m] || '', 'ratio', (v) => setExpRatios((prev) => ({ ...prev, [m]: v })))}
-                                className="p-2.5 rounded-xl bg-white border border-slate-200 text-left hover:border-emerald-300 transition"
+                                className={`rounded-xl border transition flex items-stretch overflow-hidden ${r > 0 ? 'bg-white border-emerald-400' : 'bg-white border-slate-200'}`}
                               >
-                                <div className="flex items-center justify-between">
-                                  <span className="text-sm font-bold text-slate-800">{m}</span>
-                                  <span className="text-sm font-bold text-emerald-700">{r || 0}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = Number((r + 1).toFixed(2));
+                                    setExpRatios((prev) => ({ ...prev, [m]: String(next) }));
+                                  }}
+                                  className="flex-1 p-2.5 text-left active:bg-emerald-50 transition min-w-0"
+                                  title="Ketuk untuk +1 porsi"
+                                >
+                                  <div className="text-sm font-bold text-slate-800 truncate">{m}</div>
+                                  <div className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">{share > 0 ? formatRp(share) : 'Ketuk +1'}</div>
+                                </button>
+                                <div className="flex flex-col border-l border-slate-100 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => openKeypad(`Porsi / Tiket / Kamar — ${m}`, expRatios[m] || '', 'ratio', (v) => setExpRatios((prev) => ({ ...prev, [m]: v })))}
+                                    className="flex-1 px-2.5 text-sm font-bold text-emerald-700 bg-emerald-50/60 hover:bg-emerald-100 tabular-nums"
+                                    title="Edit manual / desimal"
+                                  >
+                                    {r || 0}
+                                  </button>
+                                  {r > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const next = Math.max(0, Number((r - 1).toFixed(2)));
+                                        setExpRatios((prev) => ({ ...prev, [m]: next === 0 ? '' : String(next) }));
+                                      }}
+                                      className="px-2.5 py-0.5 text-xs font-bold text-rose-600 bg-rose-50/70 hover:bg-rose-100 border-t border-slate-100"
+                                      title="Kurangi 1"
+                                    >
+                                      −1
+                                    </button>
+                                  )}
                                 </div>
-                                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">{share > 0 ? formatRp(share) : 'Rp 0'}</p>
-                              </button>
+                              </div>
                             );
                           })}
                         </div>
@@ -1894,7 +1922,7 @@ export default function TripApp() {
                                 const initW: Record<string, number> = { ...(x.weights || {}) };
                                 if (Object.keys(initW).length === 0) {
                                   activeTrip.members.forEach((m) => {
-                                    initW[m] = x.assignees.includes(m) ? 1 : 0;
+                                    initW[m] = 0;
                                   });
                                 }
                                 return { ...x, mode: 'ratio', weights: initW };
@@ -1929,7 +1957,7 @@ export default function TripApp() {
                           return (
                             <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
                               <div className="flex items-center justify-between text-xs">
-                                <span className="text-slate-500">Contoh: <strong>5</strong> & <strong>1</strong>, atau <strong>1.25</strong> & <strong>0.25</strong></span>
+                                <span className="text-slate-500">Ketuk nama <strong>+1</strong>, angka utk desimal</span>
                                 <span className={`font-bold ${Math.abs(totalW - item.qty) < 0.001 ? 'text-emerald-700' : 'text-amber-700'}`}>
                                   {Number(totalW.toFixed(2))} / {item.qty}
                                 </span>
@@ -1939,27 +1967,59 @@ export default function TripApp() {
                                   const w = Math.max(0, Number(wMap[m]) || 0);
                                   const share = totalW > 0 ? Math.round((w / totalW) * lineTotal) : 0;
                                   return (
-                                    <button
+                                    <div
                                       key={m}
-                                      type="button"
-                                      onClick={() => openKeypad(
-                                        `Porsi ${item.name || 'Menu'} — ${m}`,
-                                        w === 0 ? '' : String(w),
-                                        'ratio',
-                                        (v) => setSplitItems((prev) => prev.map((x) => {
-                                          if (x.id !== item.id) return x;
-                                          const nextW = { ...(x.weights || {}), [m]: parseFloat(v) || 0 };
-                                          return { ...x, mode: 'ratio', weights: nextW };
-                                        }))
-                                      )}
-                                      className={`p-2 rounded-lg border text-left transition ${w > 0 ? 'bg-white border-emerald-300' : 'bg-white/70 border-slate-200 opacity-75'}`}
+                                      className={`rounded-lg border transition flex items-stretch overflow-hidden ${w > 0 ? 'bg-white border-emerald-400' : 'bg-white/80 border-slate-200'}`}
                                     >
-                                      <div className="flex items-center justify-between">
-                                        <span className="text-sm font-bold text-slate-800">{m}</span>
-                                        <span className="text-sm font-bold text-emerald-700">{w}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setSplitItems((prev) => prev.map((x) => {
+                                          if (x.id !== item.id) return x;
+                                          const curW = Math.max(0, Number(x.weights?.[m]) || 0);
+                                          const nextW = { ...(x.weights || {}), [m]: Number((curW + 1).toFixed(2)) };
+                                          return { ...x, mode: 'ratio', weights: nextW };
+                                        }))}
+                                        className="flex-1 p-2 text-left active:bg-emerald-50 transition min-w-0"
+                                        title="Ketuk untuk +1 porsi"
+                                      >
+                                        <div className="text-sm font-bold text-slate-800 truncate">{m}</div>
+                                        <div className="text-xs text-slate-500 tabular-nums truncate">{share > 0 ? formatRp(share) : 'Ketuk +1'}</div>
+                                      </button>
+                                      <div className="flex flex-col border-l border-slate-100 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() => openKeypad(
+                                            `Porsi ${item.name || 'Menu'} — ${m}`,
+                                            w === 0 ? '' : String(w),
+                                            'ratio',
+                                            (v) => setSplitItems((prev) => prev.map((x) => {
+                                              if (x.id !== item.id) return x;
+                                              const nextW = { ...(x.weights || {}), [m]: parseFloat(v) || 0 };
+                                              return { ...x, mode: 'ratio', weights: nextW };
+                                            }))
+                                          )}
+                                          className="flex-1 px-2.5 text-sm font-bold text-emerald-700 bg-emerald-50/60 hover:bg-emerald-100 tabular-nums"
+                                          title="Edit manual / desimal"
+                                        >
+                                          {w}
+                                        </button>
+                                        {w > 0 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setSplitItems((prev) => prev.map((x) => {
+                                              if (x.id !== item.id) return x;
+                                              const curW = Math.max(0, Number(x.weights?.[m]) || 0);
+                                              const nextW = { ...(x.weights || {}), [m]: Math.max(0, Number((curW - 1).toFixed(2))) };
+                                              return { ...x, mode: 'ratio', weights: nextW };
+                                            }))}
+                                            className="px-2.5 py-0.5 text-xs font-bold text-rose-600 bg-rose-50/70 hover:bg-rose-100 border-t border-slate-100"
+                                            title="Kurangi 1"
+                                          >
+                                            −1
+                                          </button>
+                                        )}
                                       </div>
-                                      <p className="text-xs text-slate-500 tabular-nums">{share > 0 ? formatRp(share) : 'Rp 0'}</p>
-                                    </button>
+                                    </div>
                                   );
                                 })}
                               </div>
@@ -2177,18 +2237,46 @@ export default function TripApp() {
                         const r = Math.max(0, parseFloat(editingExpense.ratios[m] || '0') || 0);
                         const share = totalRatio > 0 && totalAmt > 0 ? Math.round((r / totalRatio) * totalAmt) : 0;
                         return (
-                          <button
+                          <div
                             key={m}
-                            type="button"
-                            onClick={() => openKeypad(`Porsi — ${m}`, editingExpense.ratios[m] || '', 'ratio', (v) => setEditingExpense((prev) => prev ? { ...prev, ratios: { ...prev.ratios, [m]: v } } : null))}
-                            className="p-2.5 rounded-xl bg-white border border-slate-200 text-left"
+                            className={`rounded-xl border transition flex items-stretch overflow-hidden ${r > 0 ? 'bg-white border-emerald-400' : 'bg-white border-slate-200'}`}
                           >
-                            <div className="flex items-center justify-between">
-                              <span className="text-sm font-bold text-slate-800">{m}</span>
-                              <span className="text-sm font-bold text-emerald-700">{r || 0}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = Number((r + 1).toFixed(2));
+                                setEditingExpense((prev) => prev ? { ...prev, ratios: { ...prev.ratios, [m]: String(next) } } : null);
+                              }}
+                              className="flex-1 p-2.5 text-left active:bg-emerald-50 transition min-w-0"
+                              title="Ketuk untuk +1 porsi"
+                            >
+                              <div className="text-sm font-bold text-slate-800 truncate">{m}</div>
+                              <div className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">{share > 0 ? formatRp(share) : 'Ketuk +1'}</div>
+                            </button>
+                            <div className="flex flex-col border-l border-slate-100 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openKeypad(`Porsi — ${m}`, editingExpense.ratios[m] || '', 'ratio', (v) => setEditingExpense((prev) => prev ? { ...prev, ratios: { ...prev.ratios, [m]: v } } : null))}
+                                className="flex-1 px-2.5 text-sm font-bold text-emerald-700 bg-emerald-50/60 hover:bg-emerald-100 tabular-nums"
+                                title="Edit manual / desimal"
+                              >
+                                {r || 0}
+                              </button>
+                              {r > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = Math.max(0, Number((r - 1).toFixed(2)));
+                                    setEditingExpense((prev) => prev ? { ...prev, ratios: { ...prev.ratios, [m]: next === 0 ? '' : String(next) } } : null);
+                                  }}
+                                  className="px-2.5 py-0.5 text-xs font-bold text-rose-600 bg-rose-50/70 hover:bg-rose-100 border-t border-slate-100"
+                                  title="Kurangi 1"
+                                >
+                                  −1
+                                </button>
+                              )}
                             </div>
-                            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">{share > 0 ? formatRp(share) : 'Rp 0'}</p>
-                          </button>
+                          </div>
                         );
                       })}
                     </div>
