@@ -185,6 +185,20 @@ export default function TripApp() {
     onApply: (val: string) => void;
   } | null>(null);
 
+  // Edit saved expense modal
+  const [editingExpense, setEditingExpense] = useState<{
+    id: string;
+    title: string;
+    amount: string;
+    payer: string;
+    type: string;
+    participants: string[];
+    shares: Record<string, number>;
+  } | null>(null);
+
+  // Auto-focus newly added split menu item
+  const [focusItemId, setFocusItemId] = useState<string | null>(null);
+
   const openKeypad = (
     label: string,
     initialValue: string | number,
@@ -210,6 +224,29 @@ export default function TripApp() {
       keypad.onApply(n === 0 ? '' : String(n));
     }
     setKeypad(null);
+  };
+
+  useEffect(() => {
+    if (!focusItemId) return;
+    const timer = setTimeout(() => {
+      const el = document.getElementById(`split-name-${focusItemId}`) as HTMLInputElement | null;
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.focus();
+      }
+      setFocusItemId(null);
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [focusItemId]);
+
+  const addSplitMenuItem = () => {
+    if (!activeTrip) return;
+    const id = `m_${Date.now()}`;
+    setSplitItems((prev) => [
+      ...prev,
+      { id, name: '', qty: 1, price: 0, assignees: [...activeTrip.members] },
+    ]);
+    setFocusItemId(id);
   };
 
   const pressKeypad = (key: string) => {
@@ -674,6 +711,53 @@ export default function TripApp() {
     notify('Struk masuk ke pengeluaran & saldo diperbarui!');
   };
 
+  const handleUpdateExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTrip || !editingExpense) return;
+    const total = Math.max(0, Number(editingExpense.amount) || 0);
+    if (!editingExpense.title.trim() || total <= 0) {
+      notify('Isi nama pesanan dan nominal lebih dari 0', true);
+      return;
+    }
+    const parts = editingExpense.participants.length > 0 ? editingExpense.participants : [...activeTrip.members];
+    let nextShares: Record<string, number> = {};
+    if (editingExpense.type === 'itemized') {
+      const prevSum = Object.values(editingExpense.shares || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+      if (prevSum > 0) {
+        let running = 0;
+        const keys = Object.keys(editingExpense.shares);
+        keys.forEach((k, idx) => {
+          if (idx === keys.length - 1) {
+            nextShares[k] = Math.max(0, Math.round(total - running));
+          } else {
+            const val = Math.round(((Number(editingExpense.shares[k]) || 0) / prevSum) * total);
+            nextShares[k] = val;
+            running += val;
+          }
+        });
+      } else {
+        const each = Math.round(total / parts.length);
+        parts.forEach((m) => { nextShares[m] = each; });
+      }
+    } else {
+      const each = Math.round(total / parts.length);
+      parts.forEach((m) => { nextShares[m] = each; });
+    }
+    await supabase
+      .from('expenses')
+      .update({
+        title: editingExpense.title.trim(),
+        amount: Math.round(total),
+        payer: editingExpense.payer,
+        participants: editingExpense.type === 'itemized' ? activeTrip.members : parts,
+        shares: nextShares,
+      })
+      .eq('id', editingExpense.id);
+    setEditingExpense(null);
+    await loadTripDetails(activeTrip.id);
+    notify('Pesanan berhasil diperbarui!');
+  };
+
   const handleGalleryUpload = async (files: FileList | null) => {
     if (!activeTrip || !files || files.length === 0) return;
     setUploadingPhoto(true);
@@ -699,7 +783,7 @@ export default function TripApp() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center gap-2 text-sm text-slate-500">
+      <div className="min-h-screen flex items-center justify-center gap-2 text-base text-slate-500">
         <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
         Memuat data TripBareng...
       </div>
@@ -711,8 +795,8 @@ export default function TripApp() {
       <div className="min-h-screen flex flex-col items-center justify-center p-6 text-center space-y-4">
         <Palmtree className="w-12 h-12 text-emerald-600" />
         <h1 className="text-xl font-bold text-slate-900">Belum ada trip di database</h1>
-        <p className="text-sm text-slate-500 max-w-md">Jalankan script SQL seed atau buat trip pertamamu sekarang.</p>
-        <button onClick={() => setShowNewTripModal(true)} className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-sm font-semibold">
+        <p className="text-base text-slate-500 max-w-md">Jalankan script SQL seed atau buat trip pertamamu sekarang.</p>
+        <button onClick={() => setShowNewTripModal(true)} className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-base font-semibold">
           + Buat Trip Pertama
         </button>
       </div>
@@ -726,7 +810,7 @@ export default function TripApp() {
     <div className="min-h-screen">
       {/* Toast */}
       {toast && (
-        <div className={`fixed bottom-4 right-4 z-50 px-4 py-2.5 rounded-xl text-xs font-medium shadow-lg ${toast.error ? 'bg-rose-600 text-white' : 'bg-slate-900 text-white'}`}>
+        <div className={`fixed bottom-4 right-4 z-50 px-4 py-2.5 rounded-xl text-sm font-medium shadow-lg ${toast.error ? 'bg-rose-600 text-white' : 'bg-slate-900 text-white'}`}>
           {toast.msg}
         </div>
       )}
@@ -736,7 +820,7 @@ export default function TripApp() {
         <div onClick={() => setLightbox(null)} className="fixed inset-0 z-50 bg-slate-900/80 flex items-center justify-center p-4">
           <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl">
             <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100">
-              <span className="font-semibold text-sm truncate">{lightbox.title}</span>
+              <span className="font-semibold text-base truncate">{lightbox.title}</span>
               <button onClick={() => setLightbox(null)} className="p-1 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
             </div>
             <div className="p-4 flex justify-center bg-slate-50">
@@ -751,20 +835,20 @@ export default function TripApp() {
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <form onSubmit={handleCreateTrip} className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold">Buat Trip Baru</h2>
+              <h2 className="text-lg font-bold">Buat Trip Baru</h2>
               <button type="button" onClick={() => setShowNewTripModal(false)} className="p-1 text-slate-400"><X className="w-5 h-5" /></button>
             </div>
             <div className="space-y-3">
-              <input value={newTripName} onChange={(e) => setNewTripName(e.target.value)} required placeholder="Nama Trip" className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200" />
+              <input value={newTripName} onChange={(e) => setNewTripName(e.target.value)} required placeholder="Nama Trip" className="w-full px-3 py-2 text-base rounded-lg border border-slate-200" />
               <div className="grid grid-cols-2 gap-3">
-                <input type="date" value={newTripStart} onChange={(e) => setNewTripStart(e.target.value)} required className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200" />
-                <input type="date" value={newTripEnd} onChange={(e) => setNewTripEnd(e.target.value)} required className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                <input type="date" value={newTripStart} onChange={(e) => setNewTripStart(e.target.value)} required className="w-full px-3 py-2 text-base rounded-lg border border-slate-200" />
+                <input type="date" value={newTripEnd} onChange={(e) => setNewTripEnd(e.target.value)} required className="w-full px-3 py-2 text-base rounded-lg border border-slate-200" />
               </div>
-              <input value={newTripMembers} onChange={(e) => setNewTripMembers(e.target.value)} required placeholder="Anggota (pisah koma)" className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200" />
+              <input value={newTripMembers} onChange={(e) => setNewTripMembers(e.target.value)} required placeholder="Anggota (pisah koma)" className="w-full px-3 py-2 text-base rounded-lg border border-slate-200" />
             </div>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowNewTripModal(false)} className="px-3 py-2 text-xs text-slate-600">Batal</button>
-              <button type="submit" className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white">Buat Trip</button>
+              <button type="button" onClick={() => setShowNewTripModal(false)} className="px-3 py-2 text-sm text-slate-600">Batal</button>
+              <button type="submit" className="px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 text-white">Buat Trip</button>
             </div>
           </form>
         </div>
@@ -775,18 +859,18 @@ export default function TripApp() {
         <div className="bg-slate-900 text-white">
           <div className="max-w-5xl mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="text-[11px] text-slate-400">Pilih Trip:</span>
+              <span className="text-xs text-slate-400">Pilih Trip:</span>
               <select
                 value={activeTrip.slug}
                 onChange={(e) => router.push(`/?trip=${e.target.value}`)}
-                className="bg-slate-800 text-white text-xs px-2.5 py-1.5 rounded-lg border border-slate-700"
+                className="bg-slate-800 text-white text-sm px-2.5 py-1.5 rounded-lg border border-slate-700"
               >
                 {trips.map((t) => (
                   <option key={t.id} value={t.slug}>{t.title} ({formatTripDateRange(t.start_date, t.end_date)})</option>
                 ))}
               </select>
             </div>
-            <button onClick={() => setShowNewTripModal(true)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-xs font-medium">
+            <button onClick={() => setShowNewTripModal(true)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-sm font-medium">
               <Plus className="w-3.5 h-3.5" /> Trip Baru
             </button>
           </div>
@@ -800,7 +884,7 @@ export default function TripApp() {
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h1 className="text-lg sm:text-xl font-bold text-slate-900">{activeTrip.title}</h1>
+                  <h1 className="text-xl sm:text-xl font-bold text-slate-900">{activeTrip.title}</h1>
                   <button
                     onClick={() => {
                       setEditTitle(activeTrip.title);
@@ -813,7 +897,7 @@ export default function TripApp() {
                     <Pencil className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <p className="text-xs text-slate-500">{formatTripDateRange(activeTrip.start_date, activeTrip.end_date)} • Tersinkronisasi Real-time</p>
+                <p className="text-sm text-slate-500">{formatTripDateRange(activeTrip.start_date, activeTrip.end_date)} • Tersinkronisasi Real-time</p>
               </div>
             </div>
 
@@ -823,7 +907,7 @@ export default function TripApp() {
                 navigator.clipboard?.writeText(url);
                 notify(`Link trip disalin: ${url}`);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 self-start sm:self-auto"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 self-start sm:self-auto"
             >
               <Share2 className="w-3.5 h-3.5" /> Bagikan Link
             </button>
@@ -831,17 +915,17 @@ export default function TripApp() {
 
           {editingTrip && (
             <div className="mt-3 p-3 bg-slate-50 rounded-xl border border-slate-200 flex flex-wrap items-center gap-2">
-              <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} className="flex-1 min-w-[180px] px-3 py-1.5 text-sm rounded-lg border border-slate-300" />
-              <input type="date" value={editStart} onChange={(e) => setEditStart(e.target.value)} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300" />
-              <input type="date" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300" />
-              <button onClick={handleSaveTripEdit} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium">Simpan</button>
+              <input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} className="flex-1 min-w-[180px] px-3 py-1.5 text-base rounded-lg border border-slate-300" />
+              <input type="date" value={editStart} onChange={(e) => setEditStart(e.target.value)} className="px-2.5 py-1.5 text-sm rounded-lg border border-slate-300" />
+              <input type="date" value={editEnd} onChange={(e) => setEditEnd(e.target.value)} className="px-2.5 py-1.5 text-sm rounded-lg border border-slate-300" />
+              <button onClick={handleSaveTripEdit} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-sm font-medium">Simpan</button>
             </div>
           )}
 
           <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-slate-500">Anggota:</span>
+            <span className="text-sm font-medium text-slate-500">Anggota:</span>
             {activeTrip.members.map((m) => (
-              <span key={m} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-medium">
+              <span key={m} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-sm font-medium">
                 {m}
                 {activeTrip.members.length > 2 && (
                   <button onClick={() => handleRemoveMember(m)} className="text-emerald-600 hover:text-rose-600">&times;</button>
@@ -849,8 +933,8 @@ export default function TripApp() {
               </span>
             ))}
             <form onSubmit={handleAddMember} className="inline-flex items-center gap-1">
-              <input value={newMember} onChange={(e) => setNewMember(e.target.value)} placeholder="+ Nama" className="w-24 px-2.5 py-1 text-xs rounded-full border border-slate-200" />
-              <button type="submit" className="px-2.5 py-1 rounded-full bg-slate-800 text-white text-xs font-medium">Tambah</button>
+              <input value={newMember} onChange={(e) => setNewMember(e.target.value)} placeholder="+ Nama" className="w-24 px-2.5 py-1 text-sm rounded-full border border-slate-200" />
+              <button type="submit" className="px-2.5 py-1 rounded-full bg-slate-800 text-white text-sm font-medium">Tambah</button>
             </form>
           </div>
         </div>
@@ -868,7 +952,7 @@ export default function TripApp() {
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as typeof activeTab)}
-                className={`flex items-center gap-1.5 px-3.5 py-2.5 text-xs sm:text-sm font-medium border-b-2 whitespace-nowrap ${
+                className={`flex items-center gap-1.5 px-3.5 py-2.5 text-sm sm:text-base font-medium border-b-2 whitespace-nowrap ${
                   active ? 'border-emerald-600 text-emerald-700 font-semibold' : 'border-transparent text-slate-500 hover:text-slate-800'
                 }`}
               >
@@ -893,9 +977,9 @@ export default function TripApp() {
             return (
               <div key={k.label} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="text-[11px] font-medium text-slate-500 truncate">{k.label}</p>
-                  <p className="text-base sm:text-lg font-bold text-slate-900 mt-0.5 truncate">{k.value}</p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">{k.sub}</p>
+                  <p className="text-xs font-medium text-slate-500 truncate">{k.label}</p>
+                  <p className="text-lg sm:text-xl font-bold text-slate-900 mt-0.5 truncate">{k.value}</p>
+                  <p className="text-xs text-slate-400 mt-0.5">{k.sub}</p>
                 </div>
                 <div className={`w-8 h-8 rounded-xl ${k.color} flex items-center justify-center shrink-0`}>
                   <Icon className="w-4 h-4" />
@@ -910,12 +994,12 @@ export default function TripApp() {
           <section className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-wrap gap-1.5">
-                <button onClick={() => setDayFilter('all')} className={`px-3 py-1.5 rounded-full text-xs font-medium ${dayFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>Semua Hari</button>
+                <button onClick={() => setDayFilter('all')} className={`px-3 py-1.5 rounded-full text-sm font-medium ${dayFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>Semua Hari</button>
                 {tripDays.map((d) => (
-                  <button key={d.key} onClick={() => setDayFilter(d.key)} className={`px-3 py-1.5 rounded-full text-xs font-medium ${dayFilter === d.key ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>{d.label}</button>
+                  <button key={d.key} onClick={() => setDayFilter(d.key)} className={`px-3 py-1.5 rounded-full text-sm font-medium ${dayFilter === d.key ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>{d.label}</button>
                 ))}
               </div>
-              <button onClick={() => setShowItinForm(!showItinForm)} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs sm:text-sm font-medium shrink-0">
+              <button onClick={() => setShowItinForm(!showItinForm)} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-sm sm:text-base font-medium shrink-0">
                 <Plus className="w-4 h-4" /> Tambah Aktivitas
               </button>
             </div>
@@ -923,15 +1007,15 @@ export default function TripApp() {
             {showItinForm && (
               <form onSubmit={handleAddItinerary} className="bg-white p-4 rounded-2xl border border-slate-200 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <select value={itinDay} onChange={(e) => setItinDay(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200">
+                  <select value={itinDay} onChange={(e) => setItinDay(e.target.value)} className="px-3 py-2 text-base rounded-lg border border-slate-200">
                     {tripDays.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
                   </select>
-                  <input type="time" value={itinTime} onChange={(e) => setItinTime(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
-                  <input value={itinTitle} onChange={(e) => setItinTitle(e.target.value)} required placeholder="Nama Aktivitas" className="sm:col-span-2 px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                  <input type="time" value={itinTime} onChange={(e) => setItinTime(e.target.value)} className="px-3 py-2 text-base rounded-lg border border-slate-200" />
+                  <input value={itinTitle} onChange={(e) => setItinTitle(e.target.value)} required placeholder="Nama Aktivitas" className="sm:col-span-2 px-3 py-2 text-base rounded-lg border border-slate-200" />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <input value={itinLocation} onChange={(e) => setItinLocation(e.target.value)} placeholder="Lokasi" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
-                  <select value={itinCategory} onChange={(e) => setItinCategory(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200">
+                  <input value={itinLocation} onChange={(e) => setItinLocation(e.target.value)} placeholder="Lokasi" className="px-3 py-2 text-base rounded-lg border border-slate-200" />
+                  <select value={itinCategory} onChange={(e) => setItinCategory(e.target.value)} className="px-3 py-2 text-base rounded-lg border border-slate-200">
                     <option value="Wisata">Wisata</option>
                     <option value="Kuliner">Kuliner</option>
                     <option value="Transport">Transport</option>
@@ -940,7 +1024,7 @@ export default function TripApp() {
                   <button
                     type="button"
                     onClick={() => openKeypad('Estimasi Biaya (Rp)', itinEst, 'currency', setItinEst)}
-                    className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white text-left flex items-center justify-between"
+                    className="px-3 py-2 text-base rounded-lg border border-slate-200 bg-white text-left flex items-center justify-between"
                   >
                     <span className={itinEst ? 'text-slate-900 font-medium' : 'text-slate-400'}>
                       {itinEst ? formatRp(Number(itinEst)) : 'Estimasi (Rp)'}
@@ -948,8 +1032,8 @@ export default function TripApp() {
                   </button>
                 </div>
                 <div className="flex justify-end gap-2">
-                  <button type="button" onClick={() => setShowItinForm(false)} className="px-3 py-2 text-xs text-slate-600">Batal</button>
-                  <button type="submit" className="px-4 py-2 rounded-lg text-xs font-medium bg-emerald-600 text-white">Simpan</button>
+                  <button type="button" onClick={() => setShowItinForm(false)} className="px-3 py-2 text-sm text-slate-600">Batal</button>
+                  <button type="submit" className="px-4 py-2 rounded-lg text-sm font-medium bg-emerald-600 text-white">Simpan</button>
                 </div>
               </form>
             )}
@@ -963,21 +1047,21 @@ export default function TripApp() {
                     <div key={item.id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex items-start gap-3.5">
                         <div className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-center shrink-0 min-w-[74px]">
-                          <div className="text-[10px] font-semibold text-slate-500 uppercase">Hari {item.day}{dayMeta ? ` • ${dayMeta.shortDate}` : ''}</div>
-                          <div className="text-sm font-bold text-slate-900">{item.time}</div>
+                          <div className="text-xs font-semibold text-slate-500 uppercase">Hari {item.day}{dayMeta ? ` • ${dayMeta.shortDate}` : ''}</div>
+                          <div className="text-base font-bold text-slate-900">{item.time}</div>
                         </div>
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-sm font-semibold text-slate-900">{item.title}</h3>
-                            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">{item.category}</span>
+                            <h3 className="text-base font-semibold text-slate-900">{item.title}</h3>
+                            <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">{item.category}</span>
                           </div>
-                          <p className="text-xs text-slate-500 mt-1 flex items-center gap-1"><MapPin className="w-3.5 h-3.5 text-slate-400" /> {item.location || '-'}</p>
+                          <p className="text-sm text-slate-500 mt-1 flex items-center gap-1"><MapPin className="w-3.5 h-3.5 text-slate-400" /> {item.location || '-'}</p>
                         </div>
                       </div>
                       <div className="flex items-center justify-between sm:justify-end gap-3">
                         <div className="text-right">
-                          <div className="text-[10px] text-slate-400">Estimasi</div>
-                          <div className="text-xs font-semibold text-slate-700">{item.est > 0 ? formatRp(item.est) : 'Gratis / Opsional'}</div>
+                          <div className="text-xs text-slate-400">Estimasi</div>
+                          <div className="text-sm font-semibold text-slate-700">{item.est > 0 ? formatRp(item.est) : 'Gratis / Opsional'}</div>
                         </div>
                         <button
                           onClick={async () => {
@@ -1001,8 +1085,8 @@ export default function TripApp() {
           <section className="space-y-6">
             <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Ringkasan Saldo &amp; Pelunasan</h2>
-                <p className="text-xs text-slate-500">Menggabungkan setoran deposit, pengeluaran umum, dan struk per item.</p>
+                <h2 className="text-lg font-bold text-slate-900">Ringkasan Saldo &amp; Pelunasan</h2>
+                <p className="text-sm text-slate-500">Menggabungkan setoran deposit, pengeluaran umum, dan struk per item.</p>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {activeTrip.members.map((m) => {
@@ -1010,24 +1094,24 @@ export default function TripApp() {
                   const cls = val > 100 ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : val < -100 ? 'text-rose-700 bg-rose-50 border-rose-200' : 'text-slate-600 bg-slate-50 border-slate-200';
                   return (
                     <div key={m} className={`p-3 rounded-xl border ${cls}`}>
-                      <div className="text-xs font-bold">{m}</div>
-                      <div className="text-xs font-semibold mt-0.5">
+                      <div className="text-sm font-bold">{m}</div>
+                      <div className="text-sm font-semibold mt-0.5">
                         {val > 100 ? `Terima +${formatRp(val)}` : val < -100 ? `Bayar ${formatRp(Math.abs(val))}` : 'Lunas (Rp 0)'}
                       </div>
-                      <div className="text-[10px] opacity-80 mt-1">Bayar: {formatRp(balances.paid[m])} • Porsi: {formatRp(balances.owed[m])}</div>
-                      {balances.depHeld[m] > 0 && <div className="text-[10px] font-medium mt-0.5">Pegang Titipan: {formatRp(balances.depHeld[m])}</div>}
-                      {balances.depSent[m] > 0 && <div className="text-[10px] font-medium mt-0.5">Deposit: {formatRp(balances.depSent[m])}</div>}
+                      <div className="text-xs opacity-80 mt-1">Bayar: {formatRp(balances.paid[m])} • Porsi: {formatRp(balances.owed[m])}</div>
+                      {balances.depHeld[m] > 0 && <div className="text-xs font-medium mt-0.5">Pegang Titipan: {formatRp(balances.depHeld[m])}</div>}
+                      {balances.depSent[m] > 0 && <div className="text-xs font-medium mt-0.5">Deposit: {formatRp(balances.depSent[m])}</div>}
                     </div>
                   );
                 })}
               </div>
               <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3.5 space-y-1.5">
-                <h3 className="text-xs font-semibold text-emerald-900 uppercase flex items-center gap-1.5"><ArrowLeftRight className="w-3.5 h-3.5" /> Rekomendasi Transfer Pelunasan</h3>
+                <h3 className="text-sm font-semibold text-emerald-900 uppercase flex items-center gap-1.5"><ArrowLeftRight className="w-3.5 h-3.5" /> Rekomendasi Transfer Pelunasan</h3>
                 {balances.settlements.length === 0 ? (
-                  <p className="text-xs text-emerald-800">Semua sudah seimbang!</p>
+                  <p className="text-sm text-emerald-800">Semua sudah seimbang!</p>
                 ) : (
                   balances.settlements.map((s, idx) => (
-                    <div key={idx} className="flex justify-between bg-white/80 px-3 py-2 rounded-lg border border-emerald-100 text-xs sm:text-sm">
+                    <div key={idx} className="flex justify-between bg-white/80 px-3 py-2 rounded-lg border border-emerald-100 text-sm sm:text-base">
                       <span><strong>{s.from}</strong> transfer ke <strong>{s.to}</strong></span>
                       <span className="font-bold text-emerald-700">{formatRp(s.amount)}</span>
                     </div>
@@ -1040,33 +1124,33 @@ export default function TripApp() {
             <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">Setoran Deposit / Titipan Uang Awal</h2>
-                  <p className="text-xs text-slate-500">Catat penyetor dan siapa yang dititipi uang kas.</p>
+                  <h2 className="text-lg font-bold text-slate-900">Setoran Deposit / Titipan Uang Awal</h2>
+                  <p className="text-sm text-slate-500">Catat penyetor dan siapa yang dititipi uang kas.</p>
                 </div>
-                <button onClick={() => setShowDepForm(!showDepForm)} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 text-white text-xs font-medium">
+                <button onClick={() => setShowDepForm(!showDepForm)} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 text-white text-sm font-medium">
                   <PiggyBank className="w-4 h-4" /> Catat Deposit
                 </button>
               </div>
               {showDepForm && (
                 <form onSubmit={handleAddDeposit} className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <select value={depFrom} onChange={(e) => setDepFrom(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white">
+                  <select value={depFrom} onChange={(e) => setDepFrom(e.target.value)} className="px-3 py-2 text-base rounded-lg border border-slate-200 bg-white">
                     {activeTrip.members.map((m) => <option key={m} value={m}>Dari: {m}</option>)}
                   </select>
-                  <select value={depTo} onChange={(e) => setDepTo(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white">
+                  <select value={depTo} onChange={(e) => setDepTo(e.target.value)} className="px-3 py-2 text-base rounded-lg border border-slate-200 bg-white">
                     {activeTrip.members.map((m) => <option key={m} value={m}>Titip ke: {m}</option>)}
                   </select>
                   <button
                     type="button"
                     onClick={() => openKeypad('Nominal Setoran (Rp)', depAmount, 'currency', setDepAmount)}
-                    className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white text-left"
+                    className="px-3 py-2 text-base rounded-lg border border-slate-200 bg-white text-left"
                   >
                     <span className={depAmount ? 'text-slate-900 font-medium' : 'text-slate-400'}>
                       {depAmount ? formatRp(Number(depAmount)) : 'Nominal (Rp)'}
                     </span>
                   </button>
                   <div className="flex gap-2">
-                    <input value={depNote} onChange={(e) => setDepNote(e.target.value)} placeholder="Catatan" className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white" />
-                    <button type="submit" className="px-3 py-2 rounded-lg bg-teal-600 text-white text-xs font-medium">Simpan</button>
+                    <input value={depNote} onChange={(e) => setDepNote(e.target.value)} placeholder="Catatan" className="flex-1 px-3 py-2 text-base rounded-lg border border-slate-200 bg-white" />
+                    <button type="submit" className="px-3 py-2 rounded-lg bg-teal-600 text-white text-sm font-medium">Simpan</button>
                   </div>
                 </form>
               )}
@@ -1074,11 +1158,11 @@ export default function TripApp() {
                 {deposits.map((dp) => (
                   <div key={dp.id} className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-teal-50/50 border border-teal-100">
                     <div>
-                      <div className="text-xs sm:text-sm font-medium"><strong>{dp.sender}</strong> titip ke <strong>{dp.recipient}</strong></div>
-                      <div className="text-[11px] text-slate-500">{dp.note} • {dp.date_label}</div>
+                      <div className="text-sm sm:text-base font-medium"><strong>{dp.sender}</strong> titip ke <strong>{dp.recipient}</strong></div>
+                      <div className="text-xs text-slate-500">{dp.note} • {dp.date_label}</div>
                     </div>
                     <div className="flex items-center gap-2">
-                      <span className="text-xs sm:text-sm font-bold text-teal-700">{formatRp(dp.amount)}</span>
+                      <span className="text-sm sm:text-base font-bold text-teal-700">{formatRp(dp.amount)}</span>
                       <button onClick={async () => { await supabase.from('deposits').delete().eq('id', dp.id); await loadTripDetails(activeTrip.id); }} className="p-1 text-slate-400 hover:text-rose-600"><Trash2 className="w-3.5 h-3.5" /></button>
                     </div>
                   </div>
@@ -1088,32 +1172,32 @@ export default function TripApp() {
 
             {/* Expenses */}
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">Daftar Pengeluaran Trip</h2>
-              <button onClick={() => setShowExpForm(!showExpForm)} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-medium">
+              <h2 className="text-lg font-bold text-slate-900">Daftar Pengeluaran Trip</h2>
+              <button onClick={() => setShowExpForm(!showExpForm)} className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-sm font-medium">
                 <Plus className="w-4 h-4" /> Catat Pengeluaran
               </button>
             </div>
             {showExpForm && (
               <form onSubmit={handleAddExpense} className="bg-white p-4 rounded-2xl border border-slate-200 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <input value={expTitle} onChange={(e) => setExpTitle(e.target.value)} required placeholder="Keperluan" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                  <input value={expTitle} onChange={(e) => setExpTitle(e.target.value)} required placeholder="Keperluan" className="px-3 py-2 text-base rounded-lg border border-slate-200" />
                   <button
                     type="button"
                     onClick={() => openKeypad('Total Pengeluaran (Rp)', expAmount, 'currency', setExpAmount)}
-                    className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white text-left"
+                    className="px-3 py-2 text-base rounded-lg border border-slate-200 bg-white text-left"
                   >
                     <span className={expAmount ? 'text-slate-900 font-medium' : 'text-slate-400'}>
                       {expAmount ? formatRp(Number(expAmount)) : 'Total (Rp)'}
                     </span>
                   </button>
-                  <select value={expPayer} onChange={(e) => setExpPayer(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white">
+                  <select value={expPayer} onChange={(e) => setExpPayer(e.target.value)} className="px-3 py-2 text-base rounded-lg border border-slate-200 bg-white">
                     {activeTrip.members.map((m) => <option key={m} value={m}>Dibayar: {m}</option>)}
                   </select>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap gap-2">
                     {activeTrip.members.map((m) => (
-                      <label key={m} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                      <label key={m} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-sm">
                         <input
                           type="checkbox"
                           checked={expParticipants.includes(m)}
@@ -1123,11 +1207,11 @@ export default function TripApp() {
                       </label>
                     ))}
                   </div>
-                  <input type="file" accept="image/*" onChange={(e) => setExpReceiptFile(e.target.files?.[0] || null)} className="text-xs" />
+                  <input type="file" accept="image/*" onChange={(e) => setExpReceiptFile(e.target.files?.[0] || null)} className="text-sm" />
                 </div>
                 <div className="flex justify-end gap-2">
-                  <button type="button" onClick={() => setShowExpForm(false)} className="px-3 py-2 text-xs text-slate-600">Batal</button>
-                  <button type="submit" className="px-4 py-2 rounded-lg text-xs font-medium bg-emerald-600 text-white">Simpan</button>
+                  <button type="button" onClick={() => setShowExpForm(false)} className="px-3 py-2 text-sm text-slate-600">Batal</button>
+                  <button type="submit" className="px-4 py-2 rounded-lg text-sm font-medium bg-emerald-600 text-white">Simpan</button>
                 </div>
               </form>
             )}
@@ -1136,17 +1220,42 @@ export default function TripApp() {
                 <div key={ex.id} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-semibold text-slate-900">{ex.title}</h3>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-600">{ex.type === 'itemized' ? 'Split Per Item' : `Bagi Rata (${ex.participants.length} org)`}</span>
+                      <h3 className="text-base font-semibold text-slate-900">{ex.title}</h3>
+                      <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-slate-100 text-slate-600">{ex.type === 'itemized' ? 'Split Per Item' : `Bagi Rata (${ex.participants.length} org)`}</span>
                     </div>
-                    <p className="text-xs text-slate-500 mt-1">Dibayar oleh <strong>{ex.payer}</strong> • {ex.date_label}</p>
+                    <p className="text-sm text-slate-500 mt-1">Dibayar oleh <strong>{ex.payer}</strong> • {ex.date_label}</p>
                   </div>
                   <div className="flex items-center gap-3">
                     {ex.receipt_url && (
-                      <button onClick={() => setLightbox({ title: ex.title, url: ex.receipt_url! })} className="px-2.5 py-1 rounded-lg bg-slate-100 text-xs font-medium">Struk</button>
+                      <button onClick={() => setLightbox({ title: ex.title, url: ex.receipt_url! })} className="px-2.5 py-1 rounded-lg bg-slate-100 text-sm font-medium">Struk</button>
                     )}
-                    <span className="text-sm font-bold text-slate-900">{formatRp(ex.amount)}</span>
-                    <button onClick={async () => { await supabase.from('expenses').delete().eq('id', ex.id); await loadTripDetails(activeTrip.id); }} className="p-1.5 text-slate-400 hover:text-rose-600"><Trash2 className="w-4 h-4" /></button>
+                    <span className="text-base font-bold text-slate-900">{formatRp(ex.amount)}</span>
+                    <button
+                      type="button"
+                      onClick={() => setEditingExpense({
+                        id: ex.id,
+                        title: ex.title,
+                        amount: String(ex.amount || 0),
+                        payer: ex.payer,
+                        type: ex.type,
+                        participants: Array.isArray(ex.participants) && ex.participants.length ? [...ex.participants] : [...activeTrip.members],
+                        shares: ex.shares || {},
+                      })}
+                      className="p-2 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition"
+                      aria-label="Edit pesanan"
+                      title="Edit pesanan"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => { await supabase.from('expenses').delete().eq('id', ex.id); await loadTripDetails(activeTrip.id); }}
+                      className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+                      aria-label="Hapus pesanan"
+                      title="Hapus pesanan"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
               ))}
@@ -1159,13 +1268,13 @@ export default function TripApp() {
           <section className="space-y-5">
             <div className="bg-gradient-to-r from-emerald-600 to-teal-600 rounded-2xl p-5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[11px] font-medium mb-1">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-xs font-medium mb-1">
                   <Sparkles className="w-3.5 h-3.5" /> Gemini AI Scan Struk Otomatis
                 </div>
-                <h2 className="text-lg font-bold">Split Struk Makan Per Item</h2>
-                <p className="text-xs text-emerald-50">Upload foto struk, biar AI yang mengekstrak daftar menu dan harganya otomatis.</p>
+                <h2 className="text-xl font-bold">Split Struk Makan Per Item</h2>
+                <p className="text-sm text-emerald-50">Upload foto struk, biar AI yang mengekstrak daftar menu dan harganya otomatis.</p>
               </div>
-              <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white text-emerald-700 text-xs font-semibold shadow-sm shrink-0">
+              <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white text-emerald-700 text-sm font-semibold shadow-sm shrink-0">
                 {scanningReceipt ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
                 {scanningReceipt ? 'Membaca Struk...' : 'Upload & Scan Struk'}
                 <input type="file" accept="image/*" className="hidden" onChange={(e) => e.target.files?.[0] && handleReceiptScan(e.target.files[0])} />
@@ -1176,95 +1285,92 @@ export default function TripApp() {
               <div className="bg-white rounded-2xl border border-slate-200 p-4 flex items-center justify-between">
                 <div className="flex items-center gap-3">
                   <img src={splitReceiptPreview} alt="Struk" className="w-14 h-14 object-cover rounded-xl" />
-                  <span className="text-xs text-emerald-700 font-medium">Foto struk siap dilampirkan</span>
+                  <span className="text-sm text-emerald-700 font-medium">Foto struk siap dilampirkan</span>
                 </div>
-                <button onClick={() => { setSplitReceiptFile(null); setSplitReceiptPreview(null); }} className="text-xs text-rose-600">Hapus</button>
+                <button onClick={() => { setSplitReceiptFile(null); setSplitReceiptPreview(null); }} className="text-sm text-rose-600">Hapus</button>
               </div>
             )}
 
             <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
               <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                 <div className="col-span-2 sm:col-span-2 space-y-1">
-                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wide">Nama Resto / Toko</label>
-                  <input value={splitMerchant} onChange={(e) => setSplitMerchant(e.target.value)} placeholder="Contoh: Warung Jogja" className="w-full px-3 py-2 text-base sm:text-sm rounded-lg border border-slate-200" />
+                  <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wide">Nama Resto / Toko</label>
+                  <input value={splitMerchant} onChange={(e) => setSplitMerchant(e.target.value)} placeholder="Contoh: Warung Jogja" className="w-full px-3 py-2 text-lg sm:text-base rounded-lg border border-slate-200" />
                 </div>
                 <div className="col-span-2 sm:col-span-1 space-y-1">
-                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wide">Ditalangi Oleh</label>
-                  <select value={splitPayer} onChange={(e) => setSplitPayer(e.target.value)} className="w-full px-3 py-2 text-base sm:text-sm rounded-lg border border-slate-200 bg-white">
+                  <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wide">Ditalangi Oleh</label>
+                  <select value={splitPayer} onChange={(e) => setSplitPayer(e.target.value)} className="w-full px-3 py-2 text-lg sm:text-base rounded-lg border border-slate-200 bg-white">
                     {activeTrip.members.map((m) => <option key={m} value={m}>{m}</option>)}
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wide">Pajak (%)</label>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wide">Pajak (%)</label>
                   <button
                     type="button"
                     onClick={() => openKeypad('Pajak (%)', splitTax, 'percent', (v) => setSplitTax(Number(v) || 0))}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 flex items-center justify-between transition"
+                    className="w-full px-3 py-2 text-base rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 flex items-center justify-between transition"
                   >
                     <span className="font-semibold text-slate-900">{splitTax}</span>
-                    <span className="text-slate-400 text-xs font-medium">%</span>
+                    <span className="text-slate-400 text-sm font-medium">%</span>
                   </button>
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wide">Service (%)</label>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase tracking-wide">Service (%)</label>
                   <button
                     type="button"
                     onClick={() => openKeypad('Service (%)', splitService, 'percent', (v) => setSplitService(Number(v) || 0))}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 flex items-center justify-between transition"
+                    className="w-full px-3 py-2 text-base rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 flex items-center justify-between transition"
                   >
                     <span className="font-semibold text-slate-900">{splitService}</span>
-                    <span className="text-slate-400 text-xs font-medium">%</span>
+                    <span className="text-slate-400 text-sm font-medium">%</span>
                   </button>
                 </div>
               </div>
 
               <div className="flex justify-between items-center">
-                <h3 className="text-sm font-semibold">Daftar Menu</h3>
-                <button
-                  onClick={() => setSplitItems([...splitItems, { id: `m_${Date.now()}`, name: 'Menu Baru', qty: 1, price: 30000, assignees: [...activeTrip.members] }])}
-                  className="px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-medium"
-                >
-                  + Tambah Item
-                </button>
+                <h3 className="text-base font-semibold">Daftar Menu</h3>
+                <span className="text-sm text-slate-500">{splitItems.length} item</span>
               </div>
 
               <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
                 {splitItems.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-500">Upload struk di atas atau klik + Tambah Item.</div>
+                  <div className="p-6 text-center text-sm text-slate-500">Upload struk di atas atau klik + Tambah Item.</div>
                 ) : (
                   splitItems.map((item) => (
                     <div key={item.id} className="p-3 space-y-2">
                       <div className="grid grid-cols-12 gap-2 items-end">
                         <div className="col-span-12 sm:col-span-5 space-y-0.5">
-                          <label className="block text-[10px] font-semibold text-slate-500 uppercase">Nama Menu</label>
+                          <label className="block text-xs font-semibold text-slate-500 uppercase">Nama Menu</label>
                           <input
+                            id={`split-name-${item.id}`}
                             value={item.name}
+                            placeholder="Contoh: Nasi Goreng"
                             onChange={(e) => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, name: e.target.value } : x))}
-                            className="w-full px-2.5 py-1.5 text-base sm:text-sm rounded-lg border border-slate-200"
+                            className="w-full px-3 py-2 text-lg rounded-lg border border-slate-200"
                           />
                         </div>
                         <div className="col-span-3 sm:col-span-2 space-y-0.5">
-                          <label className="block text-[10px] font-semibold text-slate-500 uppercase text-center">Qty</label>
+                          <label className="block text-xs font-semibold text-slate-500 uppercase text-center">Qty</label>
                           <button
                             type="button"
                             onClick={() => openKeypad(`Qty — ${item.name || 'Menu'}`, item.qty, 'qty', (v) => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, qty: Number(v) || 1 } : x)))}
-                            className="w-full px-2 py-1.5 text-sm font-semibold rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 text-center transition"
+                            className="w-full px-2 py-1.5 text-base font-semibold rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 text-center transition"
                           >
                             {item.qty}
                           </button>
                         </div>
                         <div className="col-span-5 sm:col-span-3 space-y-0.5">
-                          <label className="block text-[10px] font-semibold text-slate-500 uppercase">Harga Satuan</label>
+                          <label className="block text-xs font-semibold text-slate-500 uppercase">Harga Satuan</label>
                           <button
                             type="button"
                             onClick={() => openKeypad(`Harga Satuan — ${item.name || 'Menu'}`, item.price, 'currency', (v) => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, price: Number(v) || 0 } : x)))}
-                            className="w-full px-2.5 py-1.5 text-sm font-semibold rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 text-left transition"
+                            className="w-full px-2.5 py-1.5 text-base font-semibold rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 text-left transition"
                           >
                             {formatRp(item.price)}
                           </button>
                         </div>
                         <div className="col-span-4 sm:col-span-2 flex justify-end items-center gap-1 pb-1">
-                          <span className="text-xs font-bold text-slate-800">{formatRp(item.price * item.qty)}</span>
+                          <span className="text-sm font-bold text-slate-800">{formatRp(item.price * item.qty)}</span>
                           <button onClick={() => setSplitItems(splitItems.filter((x) => x.id !== item.id))} className="p-1 text-slate-400 hover:text-rose-600"><X className="w-4 h-4" /></button>
                         </div>
                       </div>
@@ -1275,7 +1381,7 @@ export default function TripApp() {
                             <button
                               key={m}
                               onClick={() => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, assignees: on ? x.assignees.filter((a) => a !== m) : [...x.assignees, m] } : x))}
-                              className={`px-2.5 py-1 rounded-full text-xs font-medium border ${on ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-50 text-slate-600 border-slate-200'}`}
+                              className={`px-2.5 py-1 rounded-full text-sm font-medium border ${on ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-50 text-slate-600 border-slate-200'}`}
                             >
                               {on ? '✓ ' : ''}{m}
                             </button>
@@ -1287,12 +1393,20 @@ export default function TripApp() {
                 )}
               </div>
 
+              <button
+                type="button"
+                onClick={addSplitMenuItem}
+                className="w-full py-3 rounded-xl border-2 border-dashed border-emerald-300 bg-emerald-50/70 hover:bg-emerald-100/70 text-emerald-800 font-semibold text-base flex items-center justify-center gap-2 transition"
+              >
+                <Plus className="w-5 h-5" /> Tambah Menu Baru
+              </button>
+
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                <div className="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-1.5 text-sm">
+                <div className="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-1.5 text-base">
                   <div className="flex justify-between"><span>Subtotal</span><span>{formatRp(splitTotals.subtotal)}</span></div>
                   <div className="flex justify-between"><span>Pajak ({splitTax}%)</span><span>{formatRp(splitTotals.taxAmount)}</span></div>
                   <div className="flex justify-between"><span>Service ({splitService}%)</span><span>{formatRp(splitTotals.serviceAmount)}</span></div>
-                  <div className="flex justify-between font-bold text-base pt-2 border-t border-slate-200">
+                  <div className="flex justify-between font-bold text-lg pt-2 border-t border-slate-200">
                     <span>Grand Total</span>
                     <span className="text-emerald-700">{formatRp(splitTotals.grandTotal)}</span>
                   </div>
@@ -1301,12 +1415,12 @@ export default function TripApp() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {activeTrip.members.map((m) => (
                       <div key={m} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex justify-between items-center">
-                        <span className="text-xs font-bold">{m}</span>
-                        <span className="text-sm font-bold text-emerald-700">{formatRp(splitTotals.personFinal[m]?.total || 0)}</span>
+                        <span className="text-sm font-bold">{m}</span>
+                        <span className="text-base font-bold text-emerald-700">{formatRp(splitTotals.personFinal[m]?.total || 0)}</span>
                       </div>
                     ))}
                   </div>
-                  <button onClick={handleSaveSplitExpense} className="self-end inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold">
+                  <button onClick={handleSaveSplitExpense} className="self-end inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold">
                     <CheckCircle2 className="w-4 h-4" /> Simpan Struk ke Pengeluaran
                   </button>
                 </div>
@@ -1320,15 +1434,15 @@ export default function TripApp() {
           <section className="space-y-4">
             <div className="bg-white p-4 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold">Galeri Foto &amp; Arsip Struk</h2>
-                <p className="text-xs text-slate-500">Semua foto tersimpan di Supabase Storage dan bisa dilihat semua anggota.</p>
+                <h2 className="text-lg font-bold">Galeri Foto &amp; Arsip Struk</h2>
+                <p className="text-sm text-slate-500">Semua foto tersimpan di Supabase Storage dan bisa dilihat semua anggota.</p>
               </div>
               <div className="flex items-center gap-2">
-                <select value={galleryTag} onChange={(e) => setGalleryTag(e.target.value)} className="px-3 py-2 text-xs rounded-xl border border-slate-200">
+                <select value={galleryTag} onChange={(e) => setGalleryTag(e.target.value)} className="px-3 py-2 text-sm rounded-xl border border-slate-200">
                   <option value="Foto Liburan">Foto Liburan</option>
                   <option value="Struk Belanja">Struk Belanja</option>
                 </select>
-                <label className="cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold">
+                <label className="cursor-pointer inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-sm font-semibold">
                   {uploadingPhoto ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
                   Upload Foto
                   <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => handleGalleryUpload(e.target.files)} />
@@ -1338,7 +1452,7 @@ export default function TripApp() {
 
             <div className="flex gap-1.5">
               {['all', 'Foto Liburan', 'Struk Belanja'].map((f) => (
-                <button key={f} onClick={() => setGalleryFilter(f)} className={`px-3 py-1.5 rounded-full text-xs font-medium ${galleryFilter === f ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>
+                <button key={f} onClick={() => setGalleryFilter(f)} className={`px-3 py-1.5 rounded-full text-sm font-medium ${galleryFilter === f ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600'}`}>
                   {f === 'all' ? 'Semua' : f}
                 </button>
               ))}
@@ -1352,9 +1466,9 @@ export default function TripApp() {
                   </button>
                   <div className="p-3.5 flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="inline-block px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700">{g.tag}</span>
-                      <h3 className="text-sm font-semibold truncate mt-1">{g.title}</h3>
-                      <p className="text-[11px] text-slate-400">Oleh {g.uploader} • {g.date_label}</p>
+                      <span className="inline-block px-2 py-0.5 rounded text-xs font-semibold bg-emerald-50 text-emerald-700">{g.tag}</span>
+                      <h3 className="text-base font-semibold truncate mt-1">{g.title}</h3>
+                      <p className="text-xs text-slate-400">Oleh {g.uploader} • {g.date_label}</p>
                     </div>
                     <button onClick={async () => { await supabase.from('gallery').delete().eq('id', g.id); await loadTripDetails(activeTrip.id); }} className="p-1.5 text-slate-400 hover:text-rose-600"><Trash2 className="w-4 h-4" /></button>
                   </div>
@@ -1365,6 +1479,122 @@ export default function TripApp() {
         )}
       </main>
 
+      {/* Edit Saved Expense Modal */}
+      {editingExpense && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4" onClick={() => setEditingExpense(null)}>
+          <form
+            onSubmit={handleUpdateExpense}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-xl font-bold text-slate-900">Edit Pesanan</h3>
+              <button
+                type="button"
+                onClick={() => setEditingExpense(null)}
+                className="p-2 rounded-full text-slate-400 hover:bg-slate-100"
+                aria-label="Tutup"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-sm font-semibold text-slate-600">Nama Pesanan / Pengeluaran</label>
+              <input
+                value={editingExpense.title}
+                onChange={(e) => setEditingExpense({ ...editingExpense, title: e.target.value })}
+                className="w-full px-3 py-2.5 text-base rounded-xl border border-slate-200"
+                required
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-sm font-semibold text-slate-600">Total Nominal (Rp)</label>
+              <button
+                type="button"
+                onClick={() =>
+                  openKeypad(
+                    `Edit Total — ${editingExpense.title || 'Pesanan'}`,
+                    editingExpense.amount,
+                    'currency',
+                    (v) => setEditingExpense((prev) => (prev ? { ...prev, amount: v || '0' } : null))
+                  )
+                }
+                className="w-full px-3 py-2.5 text-lg font-bold rounded-xl border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 text-left text-slate-900 transition"
+              >
+                {formatRp(Number(editingExpense.amount) || 0)}
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-sm font-semibold text-slate-600">Dibayar Oleh</label>
+              <select
+                value={editingExpense.payer}
+                onChange={(e) => setEditingExpense({ ...editingExpense, payer: e.target.value })}
+                className="w-full px-3 py-2.5 text-base rounded-xl border border-slate-200 bg-white"
+              >
+                {activeTrip.members.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            </div>
+
+            {editingExpense.type !== 'itemized' ? (
+              <div className="space-y-2">
+                <label className="block text-sm font-semibold text-slate-600">Dibagi Rata Ke</label>
+                <div className="flex flex-wrap gap-2">
+                  {activeTrip.members.map((m) => {
+                    const checked = editingExpense.participants.includes(m);
+                    return (
+                      <label
+                        key={m}
+                        className={`inline-flex items-center gap-2 px-3 py-2 rounded-full text-sm font-medium border cursor-pointer ${checked ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-50 text-slate-700 border-slate-200'}`}
+                      >
+                        <input
+                          type="checkbox"
+                          className="sr-only"
+                          checked={checked}
+                          onChange={(e) =>
+                            setEditingExpense({
+                              ...editingExpense,
+                              participants: e.target.checked
+                                ? [...editingExpense.participants, m]
+                                : editingExpense.participants.filter((x) => x !== m),
+                            })
+                          }
+                        />
+                        {checked ? '✓ ' : ''}{m}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                Pesanan ini bertipe <strong>Split Per Item</strong>. Jika nominal total diubah, porsi tiap anggota akan disesuaikan secara proporsional otomatis.
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingExpense(null)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-bold"
+              >
+                Simpan Perubahan
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Custom In-App Numeric Keypad */}
       {keypad && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 backdrop-blur-[1px]" onClick={() => commitKeypad()}>
@@ -1374,8 +1604,8 @@ export default function TripApp() {
           >
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">{keypad.label}</p>
-                <p className="text-2xl font-bold text-slate-900 tabular-nums mt-0.5">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 truncate">{keypad.label}</p>
+                <p className="text-3xl font-bold text-slate-900 tabular-nums mt-0.5">
                   {keypad.mode === 'currency'
                     ? formatRp(Number(keypad.value || 0))
                     : keypad.mode === 'percent'
@@ -1399,7 +1629,7 @@ export default function TripApp() {
                   key={d}
                   type="button"
                   onClick={() => pressKeypad(d)}
-                  className="h-12 rounded-xl bg-slate-100 active:bg-slate-200 text-lg font-semibold text-slate-900 transition"
+                  className="h-14 rounded-xl bg-slate-100 active:bg-slate-200 text-xl font-semibold text-slate-900 transition"
                 >
                   {d}
                 </button>
@@ -1408,7 +1638,7 @@ export default function TripApp() {
                 <button
                   type="button"
                   onClick={() => pressKeypad('000')}
-                  className="h-12 rounded-xl bg-emerald-50 active:bg-emerald-100 text-base font-bold text-emerald-700 transition"
+                  className="h-14 rounded-xl bg-emerald-50 active:bg-emerald-100 text-lg font-bold text-emerald-700 transition"
                 >
                   000
                 </button>
@@ -1416,7 +1646,7 @@ export default function TripApp() {
                 <button
                   type="button"
                   onClick={() => pressKeypad('.')}
-                  className="h-12 rounded-xl bg-slate-100 active:bg-slate-200 text-xl font-bold text-slate-900 transition"
+                  className="h-14 rounded-xl bg-slate-100 active:bg-slate-200 text-xl font-bold text-slate-900 transition"
                 >
                   .
                 </button>
@@ -1424,7 +1654,7 @@ export default function TripApp() {
                 <button
                   type="button"
                   onClick={() => pressKeypad('C')}
-                  className="h-12 rounded-xl bg-rose-50 active:bg-rose-100 text-sm font-bold text-rose-600 transition"
+                  className="h-14 rounded-xl bg-rose-50 active:bg-rose-100 text-base font-bold text-rose-600 transition"
                 >
                   C
                 </button>
@@ -1432,14 +1662,14 @@ export default function TripApp() {
               <button
                 type="button"
                 onClick={() => pressKeypad('0')}
-                className="h-12 rounded-xl bg-slate-100 active:bg-slate-200 text-lg font-semibold text-slate-900 transition"
+                className="h-14 rounded-xl bg-slate-100 active:bg-slate-200 text-xl font-semibold text-slate-900 transition"
               >
                 0
               </button>
               <button
                 type="button"
                 onClick={() => pressKeypad('BS')}
-                className="h-12 rounded-xl bg-slate-100 active:bg-slate-200 text-base font-semibold text-slate-700 transition"
+                className="h-14 rounded-xl bg-slate-100 active:bg-slate-200 text-lg font-semibold text-slate-700 transition"
               >
                 ⌫
               </button>
@@ -1449,14 +1679,14 @@ export default function TripApp() {
               <button
                 type="button"
                 onClick={() => pressKeypad('C')}
-                className="h-11 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 active:bg-slate-100"
+                className="h-11 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600 active:bg-slate-100"
               >
                 Hapus Semua
               </button>
               <button
                 type="button"
                 onClick={() => commitKeypad()}
-                className="col-span-2 h-11 rounded-xl bg-emerald-600 active:bg-emerald-700 text-sm font-bold text-white shadow-sm"
+                className="col-span-2 h-11 rounded-xl bg-emerald-600 active:bg-emerald-700 text-base font-bold text-white shadow-sm"
               >
                 Selesai
               </button>
