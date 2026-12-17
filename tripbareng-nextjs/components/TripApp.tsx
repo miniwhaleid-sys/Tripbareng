@@ -177,6 +177,75 @@ export default function TripApp() {
   const [galleryTag, setGalleryTag] = useState('Foto Liburan');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
+  // Custom in-app numeric keypad (prevents mobile keyboard jump/zoom)
+  const [keypad, setKeypad] = useState<{
+    label: string;
+    value: string;
+    mode: 'currency' | 'percent' | 'qty';
+    onApply: (val: string) => void;
+  } | null>(null);
+
+  const openKeypad = (
+    label: string,
+    initialValue: string | number,
+    mode: 'currency' | 'percent' | 'qty',
+    onApply: (val: string) => void
+  ) => {
+    const raw = String(initialValue ?? '').trim();
+    const cleaned = raw === '0' ? '' : raw;
+    setKeypad({ label, value: cleaned, mode, onApply });
+  };
+
+  const commitKeypad = (nextValue?: string) => {
+    if (!keypad) return;
+    const raw = (nextValue ?? keypad.value).trim();
+    if (keypad.mode === 'qty') {
+      const n = Math.max(1, parseInt(raw || '1', 10) || 1);
+      keypad.onApply(String(n));
+    } else if (keypad.mode === 'percent') {
+      const n = Math.max(0, Math.min(100, parseFloat(raw || '0') || 0));
+      keypad.onApply(String(n));
+    } else {
+      const n = Math.max(0, parseInt(raw.replace(/\D/g, '') || '0', 10) || 0);
+      keypad.onApply(n === 0 ? '' : String(n));
+    }
+    setKeypad(null);
+  };
+
+  const pressKeypad = (key: string) => {
+    if (!keypad) return;
+    setKeypad((prev) => {
+      if (!prev) return null;
+      let cur = prev.value;
+      if (key === 'C') return { ...prev, value: '' };
+      if (key === 'BS') return { ...prev, value: cur.slice(0, -1) };
+      if (key === '.') {
+        if (prev.mode !== 'percent' || cur.includes('.')) return prev;
+        return { ...prev, value: cur === '' ? '0.' : cur + '.' };
+      }
+      if (key === '000') {
+        if (prev.mode !== 'currency') return prev;
+        if (cur === '' || cur === '0') return prev;
+        return { ...prev, value: (cur + '000').slice(0, 12) };
+      }
+      // Digit 0-9
+      if (cur === '0' && key !== '.') cur = '';
+      if (prev.mode === 'percent') {
+        const next = cur + key;
+        if (next.length > 6) return prev;
+        if (parseFloat(next) > 100) return { ...prev, value: '100' };
+        return { ...prev, value: next };
+      }
+      if (prev.mode === 'qty') {
+        const next = cur + key;
+        if (next.length > 4) return prev;
+        return { ...prev, value: next };
+      }
+      const next = (cur + key).slice(0, 12);
+      return { ...prev, value: next };
+    });
+  };
+
   const notify = (msg: string, error = false) => {
     setToast({ msg, error });
     setTimeout(() => setToast(null), 3000);
@@ -868,7 +937,15 @@ export default function TripApp() {
                     <option value="Transport">Transport</option>
                     <option value="Akomodasi">Akomodasi</option>
                   </select>
-                  <input type="number" value={itinEst} onChange={(e) => setItinEst(e.target.value)} placeholder="Estimasi (Rp)" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                  <button
+                    type="button"
+                    onClick={() => openKeypad('Estimasi Biaya (Rp)', itinEst, 'currency', setItinEst)}
+                    className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white text-left flex items-center justify-between"
+                  >
+                    <span className={itinEst ? 'text-slate-900 font-medium' : 'text-slate-400'}>
+                      {itinEst ? formatRp(Number(itinEst)) : 'Estimasi (Rp)'}
+                    </span>
+                  </button>
                 </div>
                 <div className="flex justify-end gap-2">
                   <button type="button" onClick={() => setShowItinForm(false)} className="px-3 py-2 text-xs text-slate-600">Batal</button>
@@ -978,7 +1055,15 @@ export default function TripApp() {
                   <select value={depTo} onChange={(e) => setDepTo(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white">
                     {activeTrip.members.map((m) => <option key={m} value={m}>Titip ke: {m}</option>)}
                   </select>
-                  <input type="number" value={depAmount} onChange={(e) => setDepAmount(e.target.value)} required placeholder="Nominal (Rp)" className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white" />
+                  <button
+                    type="button"
+                    onClick={() => openKeypad('Nominal Setoran (Rp)', depAmount, 'currency', setDepAmount)}
+                    className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white text-left"
+                  >
+                    <span className={depAmount ? 'text-slate-900 font-medium' : 'text-slate-400'}>
+                      {depAmount ? formatRp(Number(depAmount)) : 'Nominal (Rp)'}
+                    </span>
+                  </button>
                   <div className="flex gap-2">
                     <input value={depNote} onChange={(e) => setDepNote(e.target.value)} placeholder="Catatan" className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white" />
                     <button type="submit" className="px-3 py-2 rounded-lg bg-teal-600 text-white text-xs font-medium">Simpan</button>
@@ -1012,7 +1097,15 @@ export default function TripApp() {
               <form onSubmit={handleAddExpense} className="bg-white p-4 rounded-2xl border border-slate-200 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <input value={expTitle} onChange={(e) => setExpTitle(e.target.value)} required placeholder="Keperluan" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
-                  <input type="number" value={expAmount} onChange={(e) => setExpAmount(e.target.value)} required placeholder="Total (Rp)" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
+                  <button
+                    type="button"
+                    onClick={() => openKeypad('Total Pengeluaran (Rp)', expAmount, 'currency', setExpAmount)}
+                    className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white text-left"
+                  >
+                    <span className={expAmount ? 'text-slate-900 font-medium' : 'text-slate-400'}>
+                      {expAmount ? formatRp(Number(expAmount)) : 'Total (Rp)'}
+                    </span>
+                  </button>
                   <select value={expPayer} onChange={(e) => setExpPayer(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white">
                     {activeTrip.members.map((m) => <option key={m} value={m}>Dibayar: {m}</option>)}
                   </select>
@@ -1090,13 +1183,39 @@ export default function TripApp() {
             )}
 
             <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                <input value={splitMerchant} onChange={(e) => setSplitMerchant(e.target.value)} placeholder="Nama Restoran" className="sm:col-span-2 px-3 py-2 text-sm rounded-lg border border-slate-200" />
-                <select value={splitPayer} onChange={(e) => setSplitPayer(e.target.value)} className="px-3 py-2 text-sm rounded-lg border border-slate-200 bg-white">
-                  {activeTrip.members.map((m) => <option key={m} value={m}>Ditalangi: {m}</option>)}
-                </select>
-                <input type="number" value={splitTax} onChange={(e) => setSplitTax(Number(e.target.value))} placeholder="Pajak %" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
-                <input type="number" value={splitService} onChange={(e) => setSplitService(Number(e.target.value))} placeholder="Service %" className="px-3 py-2 text-sm rounded-lg border border-slate-200" />
+              <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="col-span-2 sm:col-span-2 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wide">Nama Resto / Toko</label>
+                  <input value={splitMerchant} onChange={(e) => setSplitMerchant(e.target.value)} placeholder="Contoh: Warung Jogja" className="w-full px-3 py-2 text-base sm:text-sm rounded-lg border border-slate-200" />
+                </div>
+                <div className="col-span-2 sm:col-span-1 space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wide">Ditalangi Oleh</label>
+                  <select value={splitPayer} onChange={(e) => setSplitPayer(e.target.value)} className="w-full px-3 py-2 text-base sm:text-sm rounded-lg border border-slate-200 bg-white">
+                    {activeTrip.members.map((m) => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wide">Pajak (%)</label>
+                  <button
+                    type="button"
+                    onClick={() => openKeypad('Pajak (%)', splitTax, 'percent', (v) => setSplitTax(Number(v) || 0))}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 flex items-center justify-between transition"
+                  >
+                    <span className="font-semibold text-slate-900">{splitTax}</span>
+                    <span className="text-slate-400 text-xs font-medium">%</span>
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wide">Service (%)</label>
+                  <button
+                    type="button"
+                    onClick={() => openKeypad('Service (%)', splitService, 'percent', (v) => setSplitService(Number(v) || 0))}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 flex items-center justify-between transition"
+                  >
+                    <span className="font-semibold text-slate-900">{splitService}</span>
+                    <span className="text-slate-400 text-xs font-medium">%</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex justify-between items-center">
@@ -1115,27 +1234,37 @@ export default function TripApp() {
                 ) : (
                   splitItems.map((item) => (
                     <div key={item.id} className="p-3 space-y-2">
-                      <div className="grid grid-cols-12 gap-2 items-center">
-                        <input
-                          value={item.name}
-                          onChange={(e) => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, name: e.target.value } : x))}
-                          className="col-span-12 sm:col-span-5 px-2.5 py-1.5 text-sm rounded-lg border border-slate-200"
-                        />
-                        <input
-                          type="number"
-                          min="1"
-                          value={item.qty}
-                          onChange={(e) => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, qty: Number(e.target.value) || 1 } : x))}
-                          className="col-span-4 sm:col-span-2 px-2.5 py-1.5 text-sm rounded-lg border border-slate-200 text-center"
-                        />
-                        <input
-                          type="number"
-                          value={item.price}
-                          onChange={(e) => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, price: Number(e.target.value) || 0 } : x))}
-                          className="col-span-5 sm:col-span-3 px-2.5 py-1.5 text-sm rounded-lg border border-slate-200"
-                        />
-                        <div className="col-span-3 sm:col-span-2 flex justify-end items-center gap-1">
-                          <span className="text-xs font-bold">{formatRp(item.price * item.qty)}</span>
+                      <div className="grid grid-cols-12 gap-2 items-end">
+                        <div className="col-span-12 sm:col-span-5 space-y-0.5">
+                          <label className="block text-[10px] font-semibold text-slate-500 uppercase">Nama Menu</label>
+                          <input
+                            value={item.name}
+                            onChange={(e) => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, name: e.target.value } : x))}
+                            className="w-full px-2.5 py-1.5 text-base sm:text-sm rounded-lg border border-slate-200"
+                          />
+                        </div>
+                        <div className="col-span-3 sm:col-span-2 space-y-0.5">
+                          <label className="block text-[10px] font-semibold text-slate-500 uppercase text-center">Qty</label>
+                          <button
+                            type="button"
+                            onClick={() => openKeypad(`Qty — ${item.name || 'Menu'}`, item.qty, 'qty', (v) => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, qty: Number(v) || 1 } : x)))}
+                            className="w-full px-2 py-1.5 text-sm font-semibold rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 text-center transition"
+                          >
+                            {item.qty}
+                          </button>
+                        </div>
+                        <div className="col-span-5 sm:col-span-3 space-y-0.5">
+                          <label className="block text-[10px] font-semibold text-slate-500 uppercase">Harga Satuan</label>
+                          <button
+                            type="button"
+                            onClick={() => openKeypad(`Harga Satuan — ${item.name || 'Menu'}`, item.price, 'currency', (v) => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, price: Number(v) || 0 } : x)))}
+                            className="w-full px-2.5 py-1.5 text-sm font-semibold rounded-lg border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-300 text-left transition"
+                          >
+                            {formatRp(item.price)}
+                          </button>
+                        </div>
+                        <div className="col-span-4 sm:col-span-2 flex justify-end items-center gap-1 pb-1">
+                          <span className="text-xs font-bold text-slate-800">{formatRp(item.price * item.qty)}</span>
                           <button onClick={() => setSplitItems(splitItems.filter((x) => x.id !== item.id))} className="p-1 text-slate-400 hover:text-rose-600"><X className="w-4 h-4" /></button>
                         </div>
                       </div>
@@ -1235,6 +1364,106 @@ export default function TripApp() {
           </section>
         )}
       </main>
+
+      {/* Custom In-App Numeric Keypad */}
+      {keypad && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 backdrop-blur-[1px]" onClick={() => commitKeypad()}>
+          <div
+            className="w-full max-w-md bg-white rounded-t-3xl shadow-2xl border-t border-slate-200 p-4 pb-6 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 truncate">{keypad.label}</p>
+                <p className="text-2xl font-bold text-slate-900 tabular-nums mt-0.5">
+                  {keypad.mode === 'currency'
+                    ? formatRp(Number(keypad.value || 0))
+                    : keypad.mode === 'percent'
+                    ? `${keypad.value || '0'}%`
+                    : keypad.value || '0'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKeypad(null)}
+                className="p-2 rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Tutup"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 select-none">
+              {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => pressKeypad(d)}
+                  className="h-12 rounded-xl bg-slate-100 active:bg-slate-200 text-lg font-semibold text-slate-900 transition"
+                >
+                  {d}
+                </button>
+              ))}
+              {keypad.mode === 'currency' ? (
+                <button
+                  type="button"
+                  onClick={() => pressKeypad('000')}
+                  className="h-12 rounded-xl bg-emerald-50 active:bg-emerald-100 text-base font-bold text-emerald-700 transition"
+                >
+                  000
+                </button>
+              ) : keypad.mode === 'percent' ? (
+                <button
+                  type="button"
+                  onClick={() => pressKeypad('.')}
+                  className="h-12 rounded-xl bg-slate-100 active:bg-slate-200 text-xl font-bold text-slate-900 transition"
+                >
+                  .
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => pressKeypad('C')}
+                  className="h-12 rounded-xl bg-rose-50 active:bg-rose-100 text-sm font-bold text-rose-600 transition"
+                >
+                  C
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => pressKeypad('0')}
+                className="h-12 rounded-xl bg-slate-100 active:bg-slate-200 text-lg font-semibold text-slate-900 transition"
+              >
+                0
+              </button>
+              <button
+                type="button"
+                onClick={() => pressKeypad('BS')}
+                className="h-12 rounded-xl bg-slate-100 active:bg-slate-200 text-base font-semibold text-slate-700 transition"
+              >
+                ⌫
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => pressKeypad('C')}
+                className="h-11 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 active:bg-slate-100"
+              >
+                Hapus Semua
+              </button>
+              <button
+                type="button"
+                onClick={() => commitKeypad()}
+                className="col-span-2 h-11 rounded-xl bg-emerald-600 active:bg-emerald-700 text-sm font-bold text-white shadow-sm"
+              >
+                Selesai
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
