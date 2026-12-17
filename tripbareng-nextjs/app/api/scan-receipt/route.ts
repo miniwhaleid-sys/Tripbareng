@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+
 export async function POST(req: Request) {
   try {
     const apiKey = process.env.GEMINI_API_KEY;
@@ -30,44 +32,54 @@ Aturan:
 - Jika pajak atau service tidak tertulis di struk, isi 0.
 - Jika tertulis nominal pajak/service dalam Rupiah, hitung perkiraan persentasenya terhadap subtotal.`;
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
+    const payload = JSON.stringify({
+      contents: [
+        {
+          parts: [
+            { text: prompt },
             {
-              parts: [
-                { text: prompt },
-                {
-                  inline_data: {
-                    mime_type: mimeType || 'image/jpeg',
-                    data: imageBase64,
-                  },
-                },
-              ],
+              inline_data: {
+                mime_type: mimeType || 'image/jpeg',
+                data: imageBase64,
+              },
             },
           ],
-          generationConfig: {
-            responseMimeType: 'application/json',
-          },
-        }),
-      }
-    );
+        },
+      ],
+      generationConfig: {
+        responseMimeType: 'application/json',
+      },
+    });
 
-    if (!res.ok) {
-      const errText = await res.text();
-      return NextResponse.json(
-        { error: `Gemini API error: ${res.status}`, details: errText },
-        { status: 502 }
+    let lastStatus = 500;
+    let lastError = '';
+
+    for (const model of GEMINI_MODELS) {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+        }
       );
+
+      if (res.ok) {
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+        const parsed = JSON.parse(text);
+        return NextResponse.json(parsed);
+      }
+
+      lastStatus = res.status;
+      lastError = await res.text();
+      if (res.status !== 404) break;
     }
 
-    const data = await res.json();
-    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    const parsed = JSON.parse(text);
-    return NextResponse.json(parsed);
+    return NextResponse.json(
+      { error: `Gemini API error: ${lastStatus}`, details: lastError },
+      { status: 502 }
+    );
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Gagal memproses struk';
     return NextResponse.json({ error: message }, { status: 500 });
