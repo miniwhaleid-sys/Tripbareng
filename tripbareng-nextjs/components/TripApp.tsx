@@ -123,6 +123,15 @@ export default function TripApp() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const slugParam = searchParams.get('trip');
+  const [domainLock, setDomainLock] = useState<'bandung' | 'java' | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const host = window.location.hostname.toLowerCase();
+    if (host.includes('bandung')) setDomainLock('bandung');
+    else if (host.includes('java')) setDomainLock('java');
+    else setDomainLock(null);
+  }, []);
 
   const [trips, setTrips] = useState<Trip[]>([]);
   const [activeTrip, setActiveTrip] = useState<Trip | null>(null);
@@ -360,16 +369,13 @@ export default function TripApp() {
     setTrips(list);
 
     let selected: Trip | null = null;
-    if (slugParam) {
+    const host = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+    const lockedKey = host.includes('bandung') ? 'bandung' : host.includes('java') ? 'java' : null;
+
+    if (lockedKey && list.length > 0) {
+      selected = list.find((t) => t.slug.toLowerCase().includes(lockedKey) || t.title.toLowerCase().includes(lockedKey)) || null;
+    } else if (slugParam) {
       selected = list.find((t) => t.slug === slugParam) || null;
-    }
-    if (!selected && typeof window !== 'undefined' && list.length > 0) {
-      const host = window.location.hostname.toLowerCase();
-      if (host.includes('bandung')) {
-        selected = list.find((t) => t.slug.toLowerCase().includes('bandung') || t.title.toLowerCase().includes('bandung')) || null;
-      } else if (host.includes('java')) {
-        selected = list.find((t) => t.slug.toLowerCase().includes('java') || t.title.toLowerCase().includes('java')) || null;
-      }
     }
     if (!selected && list.length > 0) {
       selected = list[0];
@@ -1252,21 +1258,31 @@ export default function TripApp() {
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
         <div className="bg-slate-900 text-white">
           <div className="max-w-5xl mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-400">Pilih Trip:</span>
-              <select
-                value={activeTrip.slug}
-                onChange={(e) => router.push(`/?trip=${e.target.value}`)}
-                className="bg-slate-800 text-white text-sm px-2.5 py-1.5 rounded-lg border border-slate-700"
-              >
-                {trips.map((t) => (
-                  <option key={t.id} value={t.slug}>{t.title} ({formatTripDateRange(t.start_date, t.end_date)})</option>
-                ))}
-              </select>
-            </div>
-            <button onClick={() => setShowNewTripModal(true)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-sm font-medium">
-              <Plus className="w-3.5 h-3.5" /> Trip Baru
-            </button>
+            {domainLock ? (
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wide text-emerald-400">TripBareng</span>
+                <span className="text-slate-600">•</span>
+                <span className="text-sm font-semibold text-white">{activeTrip.title}</span>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-slate-400">Pilih Trip:</span>
+                  <select
+                    value={activeTrip.slug}
+                    onChange={(e) => router.push(`/?trip=${e.target.value}`)}
+                    className="bg-slate-800 text-white text-sm px-2.5 py-1.5 rounded-lg border border-slate-700"
+                  >
+                    {trips.map((t) => (
+                      <option key={t.id} value={t.slug}>{t.title} ({formatTripDateRange(t.start_date, t.end_date)})</option>
+                    ))}
+                  </select>
+                </div>
+                <button onClick={() => setShowNewTripModal(true)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-sm font-medium">
+                  <Plus className="w-3.5 h-3.5" /> Trip Baru
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -1306,7 +1322,7 @@ export default function TripApp() {
               <button
                 type="button"
                 onClick={() => {
-                  const url = `${window.location.origin}/?trip=${activeTrip.slug}`;
+                  const url = domainLock ? window.location.origin : `${window.location.origin}/?trip=${activeTrip.slug}`;
                   navigator.clipboard?.writeText(url);
                   notify(`Link trip disalin: ${url}`);
                 }}
