@@ -254,9 +254,11 @@ export default function TripApp() {
   const addSplitMenuItem = () => {
     if (!activeTrip) return;
     const id = `m_${Date.now()}`;
+    const zeroWeights: Record<string, number> = {};
+    activeTrip.members.forEach((m) => { zeroWeights[m] = 0; });
     setSplitItems((prev) => [
       ...prev,
-      { id, name: '', qty: 1, price: 0, assignees: [...activeTrip.members] },
+      { id, name: '', qty: 1, price: 0, assignees: [...activeTrip.members], mode: 'ratio', weights: zeroWeights },
     ]);
     setFocusItemId(id);
   };
@@ -1652,7 +1654,7 @@ export default function TripApp() {
                                       className="px-2.5 py-0.5 text-xs font-bold text-rose-600 bg-rose-50/70 hover:bg-rose-100 border-t border-slate-100"
                                       title="Kurangi 1"
                                     >
-                                      −1
+                                      −
                                     </button>
                                   )}
                                 </div>
@@ -1910,13 +1912,6 @@ export default function TripApp() {
                           <div className="inline-flex bg-slate-100 p-0.5 rounded-lg">
                             <button
                               type="button"
-                              onClick={() => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, mode: 'equal' } : x))}
-                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition ${(item.mode || 'equal') === 'equal' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'}`}
-                            >
-                              Bagi Rata
-                            </button>
-                            <button
-                              type="button"
                               onClick={() => setSplitItems(splitItems.map((x) => {
                                 if (x.id !== item.id) return x;
                                 const initW: Record<string, number> = { ...(x.weights || {}) };
@@ -1930,6 +1925,13 @@ export default function TripApp() {
                               className={`px-2.5 py-1 rounded-md text-xs font-bold transition ${item.mode === 'ratio' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'}`}
                             >
                               Atur Porsi
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSplitItems(splitItems.map((x) => x.id === item.id ? { ...x, mode: 'equal' } : x))}
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition ${(item.mode || 'equal') === 'equal' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'}`}
+                            >
+                              Bagi Rata
                             </button>
                           </div>
                         </div>
@@ -2015,7 +2017,7 @@ export default function TripApp() {
                                             className="px-2.5 py-0.5 text-xs font-bold text-rose-600 bg-rose-50/70 hover:bg-rose-100 border-t border-slate-100"
                                             title="Kurangi 1"
                                           >
-                                            −1
+                                            −
                                           </button>
                                         )}
                                       </div>
@@ -2272,7 +2274,7 @@ export default function TripApp() {
                                   className="px-2.5 py-0.5 text-xs font-bold text-rose-600 bg-rose-50/70 hover:bg-rose-100 border-t border-slate-100"
                                   title="Kurangi 1"
                                 >
-                                  −1
+                                  −
                                 </button>
                               )}
                             </div>
