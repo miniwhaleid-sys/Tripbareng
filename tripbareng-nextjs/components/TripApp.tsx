@@ -2252,14 +2252,14 @@ export default function TripApp() {
                   <span className="text-sm font-semibold text-emerald-900">Total Tagihan</span>
                   <span className="text-lg font-bold text-emerald-800 tabular-nums">{formatRp(viewingExpense.amount)}</span>
                 </div>
-                <div className="grid grid-cols-2 gap-2 pt-0.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
                   {activeTrip.members.map((m) => {
                     const share = Math.round(Number(rawShares[m]) || 0);
                     const ratioVal = ratios[m] && Number(ratios[m]) > 0 ? ` (${ratios[m]} porsi)` : '';
                     return (
-                      <div key={m} className="bg-white rounded-xl border border-emerald-100 px-3 py-2 flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-slate-800 truncate">{renderMemberLabel(m)}{ratioVal}</span>
-                        <span className={`text-sm font-bold tabular-nums shrink-0 ${share > 0 ? 'text-slate-900' : 'text-slate-400'}`}>
+                      <div key={m} className="bg-white rounded-xl border border-emerald-100 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                        <span className="text-sm font-semibold text-slate-800 break-words">{renderMemberLabel(m)}{ratioVal}</span>
+                        <span className={`text-sm font-bold tabular-nums whitespace-nowrap shrink-0 ${share > 0 ? 'text-slate-900' : 'text-slate-400'}`}>
                           {formatRp(share)}
                         </span>
                       </div>
