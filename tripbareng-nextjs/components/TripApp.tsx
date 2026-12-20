@@ -197,6 +197,7 @@ export default function TripApp() {
   const [editingSplitId, setEditingSplitId] = useState<string | null>(null);
   const [memberAvatars, setMemberAvatars] = useState<Record<string, string>>({});
   const [avatarPickerMember, setAvatarPickerMember] = useState<string | null>(null);
+  const [viewingExpense, setViewingExpense] = useState<ExpenseItem | null>(null);
 
   useEffect(() => {
     if (!activeTrip) return;
@@ -1796,7 +1797,14 @@ export default function TripApp() {
                     </div>
                     <p className="text-sm text-slate-500 mt-1">Dibayar oleh <strong>{ex.payer}</strong> • {ex.date_label}</p>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setViewingExpense(ex)}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-sm font-semibold transition"
+                    >
+                      Rincian
+                    </button>
                     {ex.receipt_url && (
                       <button onClick={() => setLightbox({ title: ex.title, url: ex.receipt_url! })} className="px-2.5 py-1 rounded-lg bg-slate-100 text-sm font-medium">Struk</button>
                     )}
@@ -2189,6 +2197,180 @@ export default function TripApp() {
           </section>
         )}
       </main>
+
+      {/* Read-only Split Bill / Expense Detail Modal */}
+      {viewingExpense && (() => {
+        const rawShares = viewingExpense.shares || {};
+        const meta = rawShares._splitMeta || null;
+        const items: SplitLineItem[] = Array.isArray(meta?.items) ? meta.items : [];
+        const taxPct = typeof meta?.taxPct === 'number' ? meta.taxPct : 0;
+        const servicePct = typeof meta?.servicePct === 'number' ? meta.servicePct : 0;
+        const subtotal = items.reduce((s, it) => s + (Number(it.price) || 0) * (Number(it.qty) || 1), 0);
+        const taxAmt = subtotal * (taxPct / 100);
+        const serviceAmt = subtotal * (servicePct / 100);
+        const typeLabel =
+          viewingExpense.type === 'itemized'
+            ? 'Split Per Item'
+            : viewingExpense.type === 'ratio'
+            ? 'Porsi / Tiket'
+            : viewingExpense.type === 'exact'
+            ? 'Nominal Manual'
+            : 'Bagi Rata';
+        const ratios: Record<string, string> = meta?.ratios || {};
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+            onClick={() => setViewingExpense(null)}
+          >
+            <div
+              className="w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-slate-200 p-5 space-y-4 max-h-[90vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 mb-1">
+                    {typeLabel}
+                  </span>
+                  <h3 className="text-xl font-bold text-slate-900 break-words">{viewingExpense.title}</h3>
+                  <p className="text-sm text-slate-500 mt-0.5">
+                    Dibayar oleh <strong>{renderMemberLabel(viewingExpense.payer)}</strong> • {viewingExpense.date_label}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingExpense(null)}
+                  className="p-2 rounded-full text-slate-400 hover:bg-slate-100 shrink-0"
+                  aria-label="Tutup"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3.5 space-y-2">
+                <div className="flex items-center justify-between border-b border-emerald-200/80 pb-2">
+                  <span className="text-sm font-semibold text-emerald-900">Total Tagihan</span>
+                  <span className="text-lg font-bold text-emerald-800 tabular-nums">{formatRp(viewingExpense.amount)}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-0.5">
+                  {activeTrip.members.map((m) => {
+                    const share = Math.round(Number(rawShares[m]) || 0);
+                    const ratioVal = ratios[m] && Number(ratios[m]) > 0 ? ` (${ratios[m]} porsi)` : '';
+                    return (
+                      <div key={m} className="bg-white rounded-xl border border-emerald-100 px-3 py-2 flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold text-slate-800 truncate">{renderMemberLabel(m)}{ratioVal}</span>
+                        <span className={`text-sm font-bold tabular-nums shrink-0 ${share > 0 ? 'text-slate-900' : 'text-slate-400'}`}>
+                          {formatRp(share)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {viewingExpense.type === 'itemized' && (
+                <div className="space-y-2.5">
+                  <h4 className="text-sm font-bold text-slate-800">Daftar Menu ({items.length} item)</h4>
+                  {items.length > 0 ? (
+                    <>
+                      <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
+                        {items.map((it) => {
+                          const qty = Number(it.qty) || 1;
+                          const price = Number(it.price) || 0;
+                          const lineTotal = qty * price;
+                          let splitDesc = '';
+                          if (it.mode === 'ratio' && it.weights) {
+                            const parts = activeTrip.members
+                              .filter((m) => (Number(it.weights?.[m]) || 0) > 0)
+                              .map((m) => `${renderMemberLabel(m)}: ${it.weights?.[m]}`);
+                            splitDesc = parts.length > 0 ? parts.join(' • ') : 'Belum dipilih';
+                          } else {
+                            const parts = (it.assignees || []).filter((a) => activeTrip.members.includes(a));
+                            splitDesc = parts.length > 0 ? `Bagi rata: ${parts.map((p) => renderMemberLabel(p)).join(', ')}` : 'Belum dipilih';
+                          }
+                          return (
+                            <div key={it.id} className="p-3 bg-white flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-slate-900">{it.name || 'Menu'}</p>
+                                <p className="text-xs text-slate-500 tabular-nums mt-0.5">{qty} × {formatRp(price)}</p>
+                                <p className="text-xs text-emerald-700 mt-1">{splitDesc}</p>
+                              </div>
+                              <span className="text-sm font-bold text-slate-900 tabular-nums shrink-0">{formatRp(lineTotal)}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1 text-sm">
+                        <div className="flex justify-between text-slate-600">
+                          <span>Subtotal</span>
+                          <span className="tabular-nums">{formatRp(subtotal)}</span>
+                        </div>
+                        {taxPct > 0 && (
+                          <div className="flex justify-between text-slate-600">
+                            <span>Pajak ({taxPct}%)</span>
+                            <span className="tabular-nums">{formatRp(taxAmt)}</span>
+                          </div>
+                        )}
+                        {servicePct > 0 && (
+                          <div className="flex justify-between text-slate-600">
+                            <span>Service ({servicePct}%)</span>
+                            <span className="tabular-nums">{formatRp(serviceAmt)}</span>
+                          </div>
+                        )}
+                        <div className="flex justify-between font-bold text-slate-900 pt-1.5 border-t border-slate-200">
+                          <span>Grand Total</span>
+                          <span className="tabular-nums text-emerald-700">{formatRp(viewingExpense.amount)}</span>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-sm text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                      Pesanan ini disimpan sebelum fitur penyimpanan rincian aktif. Klik <strong>Edit Split Bill</strong> di bawah untuk mengisi ulang daftar menunya.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                {viewingExpense.receipt_url && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = viewingExpense.receipt_url!;
+                      const title = viewingExpense.title;
+                      setViewingExpense(null);
+                      setLightbox({ title, url });
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Lihat Foto Struk
+                  </button>
+                )}
+                {viewingExpense.type === 'itemized' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const exp = viewingExpense;
+                      setViewingExpense(null);
+                      openSplitForReedit(exp);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-800 text-sm font-bold hover:bg-emerald-100"
+                  >
+                    Edit Split Bill
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setViewingExpense(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Cute Member Icon Picker Modal */}
       {avatarPickerMember && (
